@@ -4,8 +4,8 @@ name: Global Market Update
 on:
   workflow_dispatch:
   schedule:
-    - cron: '37 22 * * 1-5'
-    - cron: '17 8 * * 1-5'
+    - cron: '37 22 * * 1-6'
+    - cron: '37 7 * * 1-5'
 
 permissions:
   contents: read
@@ -19,7 +19,7 @@ concurrency:
 jobs:
   update:
     runs-on: ubuntu-latest
-    timeout-minutes: 45
+    timeout-minutes: 60
 
     steps:
       - uses: actions/checkout@v4
@@ -30,49 +30,169 @@ jobs:
 
       - name: Install dependencies
         run: |
-          pip install pandas requests yfinance lxml exchange-calendars
+          python -m pip install --upgrade pip
+          pip install pandas requests yfinance lxml exchange-calendars pykrx
 
-      - name: Test RSI
+      - name: Validate Python syntax
+        run: |
+          python -m py_compile update.py
+
+      - name: Test RSI calculations
         run: |
           python - <<'PY'
           import pandas as pd
-          from update import wilder_rsi, classify
+          from update import (
+              wilder_rsi,
+              classify,
+              rsi_statistics,
+              analyze_stock,
+          )
 
-          assert wilder_rsi(pd.Series(range(30))).iloc[-1] == 100
-          assert wilder_rsi(pd.Series(range(30, 0, -1))).iloc[-1] == 0
-          assert wilder_rsi(pd.Series([10]*30)).iloc[-1] == 50
+          assert wilder_rsi(
+              pd.Series(range(30))
+          ).iloc[-1] == 100
+
+          assert wilder_rsi(
+              pd.Series(range(30, 0, -1))
+          ).iloc[-1] == 0
+
+          assert wilder_rsi(
+              pd.Series([10]*30)
+          ).iloc[-1] == 50
+
           assert "신규 과매도" in classify(30, 31)
           assert "신규 과매수" in classify(70, 69)
           assert "과매도 탈출" in classify(31, 30)
           assert "과매수 탈출" in classify(69, 70)
-          print("RSI basic tests passed")
+
+          prices = [
+              44.34, 44.09, 44.15, 43.61,
+              44.33, 44.83, 45.10, 45.42,
+              45.84, 46.08, 45.89, 46.03,
+              45.61, 46.28, 46.28
+          ]
+
+          value = wilder_rsi(
+              pd.Series(prices)
+          ).iloc[-1]
+
+          assert abs(value - 70.464135) < 0.001
+
+          rows = [
+              {"rsi": 20},
+              {"rsi": 30},
+              {"rsi": 50},
+              {"rsi": 70},
+              {"rsi": 80},
+              {"rsi": 10, "stale": True},
+          ]
+
+          stats = rsi_statistics(rows)
+
+          assert stats["total"] == 6
+          assert stats["valid"] == 5
+          assert stats["oversold"] == 2
+          assert stats["overbought"] == 2
+          assert stats["oversold_pct"] == 40
+          assert stats["overbought_pct"] == 40
+
+          dates = pd.bdate_range(
+              "2024-01-01", periods=300
+          )
+
+          close = pd.Series(
+              range(100, 400), index=dates
+          )
+
+          frame = pd.DataFrame({
+              "Close": close,
+              "High": close + 1,
+              "Low": close - 1,
+              "Volume": 1000,
+          })
+
+          row = analyze_stock(
+              {"ticker": "TEST"},
+              frame,
+              dates[-1].date()
+          )
+
+          assert row["rsi"] == 100
+          assert row["volume_ratio"] == 1
+          assert row["ma200"] is not None
+          assert row["high52_gap"] is not None
+
+          print("RSI calculation tests passed")
           PY
+
+      - name: Validate JavaScript syntax
+        run: |
+          python - <<'PY'
+          import re
+          from pathlib import Path
+
+          html = Path("index.html").read_text(
+              encoding="utf-8"
+          )
+
+          scripts = re.findall(
+              r"<script>(.*?)</script>",
+              html,
+              flags=re.S
+          )
+
+          assert scripts, "No JavaScript found"
+
+          Path("dashboard-check.js").write_text(
+              "\n".join(scripts),
+              encoding="utf-8"
+          )
+          PY
+          node --check dashboard-check.js
 
       - name: Restore last successful data
         run: |
           curl --fail --silent --show-error \
-            --max-time 30 \
+            --max-time 60 \
             https://skaska3013-art.github.io/global-market-dashboard/data.json \
             -o previous.json || true
+
           python - <<'PY'
           import json
           from pathlib import Path
+
           p = Path("previous.json")
+
           if p.exists():
               try:
-                  d = json.loads(p.read_text())
+                  d = json.loads(
+                      p.read_text(encoding="utf-8")
+                  )
+
                   if isinstance(d, dict):
-                      Path("data.json").write_text(json.dumps(d))
+                      Path("data.json").write_text(
+                          json.dumps(
+                              d,
+                              ensure_ascii=False
+                          ),
+                          encoding="utf-8"
+                      )
+
+                      print("Previous data restored")
+
               except ValueError:
-                  pass
+                  print("Previous data invalid")
           PY
 
-      - name: Collect market data
+      - name: Collect integrated market data
         env:
           ALLOW_YAHOO: ${{ vars.ALLOW_YAHOO }}
           ALLOW_FRED: ${{ vars.ALLOW_FRED }}
           ALLOW_MEMBERS: ${{ vars.ALLOW_MEMBERS }}
-        run: python update.py
+          ALLOW_KR_MEMBERS: ${{ vars.ALLOW_KR_MEMBERS }}
+          ALLOW_CNN: ${{ vars.ALLOW_CNN }}
+        run: |
+          python update.py
 
       - name: Prepare website
         run: |
@@ -88,3 +208,51 @@ jobs:
           path: public
 
       - uses: actions/deploy-pages@v4
+
+      - name: Report collection result
+        run: |
+          python - <<'PY'
+          import json
+          import os
+          from pathlib import Path
+
+          data = json.loads(
+              Path("data.json").read_text(
+                  encoding="utf-8"
+              )
+          )
+
+          status = data.get("status", {})
+          coverage = data.get("rsi_coverage", {})
+
+          lines = [
+              "## Global Market Dashboard V2.0",
+              "",
+              f"Updated: {data.get('updated_at')}",
+              f"RSI target: {coverage.get('total', 0)}",
+              f"RSI valid: {coverage.get('success', 0)}",
+              f"RSI failed: {coverage.get('failed', 0)}",
+              "",
+          ]
+
+          for key, value in status.items():
+              lines.append(f"- {key}: {value}")
+
+          report = "\n".join(lines)
+
+          print(report)
+
+          path = os.getenv("GITHUB_STEP_SUMMARY")
+
+          if path:
+              with open(
+                  path, "a", encoding="utf-8"
+              ) as f:
+                  f.write(report + "\n")
+
+          if status.get("전체 수집") == "유효 데이터 없음":
+              print(
+                  "::error::No valid market data collected"
+              )
+              raise SystemExit(1)
+          PY
