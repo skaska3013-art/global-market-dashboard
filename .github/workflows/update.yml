@@ -1,0 +1,90 @@
+
+name: Global Market Update
+
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: '37 22 * * 1-5'
+    - cron: '17 8 * * 1-5'
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+concurrency:
+  group: market-dashboard
+  cancel-in-progress: false
+
+jobs:
+  update:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+
+      - name: Install dependencies
+        run: |
+          pip install pandas requests yfinance lxml exchange-calendars
+
+      - name: Test RSI
+        run: |
+          python - <<'PY'
+          import pandas as pd
+          from update import wilder_rsi, classify
+
+          assert wilder_rsi(pd.Series(range(30))).iloc[-1] == 100
+          assert wilder_rsi(pd.Series(range(30, 0, -1))).iloc[-1] == 0
+          assert wilder_rsi(pd.Series([10]*30)).iloc[-1] == 50
+          assert "신규 과매도" in classify(30, 31)
+          assert "신규 과매수" in classify(70, 69)
+          assert "과매도 탈출" in classify(31, 30)
+          assert "과매수 탈출" in classify(69, 70)
+          print("RSI basic tests passed")
+          PY
+
+      - name: Restore last successful data
+        run: |
+          curl --fail --silent --show-error \
+            --max-time 30 \
+            https://skaska3013-art.github.io/global-market-dashboard/data.json \
+            -o previous.json || true
+          python - <<'PY'
+          import json
+          from pathlib import Path
+          p = Path("previous.json")
+          if p.exists():
+              try:
+                  d = json.loads(p.read_text())
+                  if isinstance(d, dict):
+                      Path("data.json").write_text(json.dumps(d))
+              except ValueError:
+                  pass
+          PY
+
+      - name: Collect market data
+        env:
+          ALLOW_YAHOO: ${{ vars.ALLOW_YAHOO }}
+          ALLOW_FRED: ${{ vars.ALLOW_FRED }}
+          ALLOW_MEMBERS: ${{ vars.ALLOW_MEMBERS }}
+        run: python update.py
+
+      - name: Prepare website
+        run: |
+          mkdir -p public
+          cp index.html data.json public/
+          touch public/.nojekyll
+          python -m json.tool public/data.json > /dev/null
+
+      - uses: actions/configure-pages@v5
+
+      - uses: actions/upload-pages-artifact@v3
+        with:
+          path: public
+
+      - uses: actions/deploy-pages@v4
