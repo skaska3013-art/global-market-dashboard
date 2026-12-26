@@ -3,289 +3,1298 @@
 <html lang="ko">
 <head>
 <meta charset="UTF-8">
-<meta name="viewport" content="width=device-width,initial-scale=1">
-<title>Global Market Dashboard</title>
+<meta name="viewport"
+ content="width=device-width,initial-scale=1">
+<title>Global Market Dashboard V2.0</title>
 <style>
 *{box-sizing:border-box}
-body{margin:0;background:#0b1220;color:#e5e7eb;font-family:Arial,sans-serif}
+body{
+ margin:0;background:#0b1220;color:#e5e7eb;
+ font-family:Arial,sans-serif
+}
 header{padding:24px 16px;background:#111b2e}
 h1{font-size:24px;margin:0 0 8px}
 h2{font-size:20px;margin:24px 0 14px}
+h3{font-size:16px}
 small,.muted{color:#94a3b8;font-size:12px}
 main{max-width:1400px;margin:auto;padding:16px}
-nav{display:flex;overflow:auto;gap:8px;padding:12px 16px;position:sticky;top:0;background:#0b1220;z-index:5}
-button,select,input{background:#1e293b;color:#f8fafc;border:1px solid #334155;border-radius:8px;padding:10px;font-size:16px}
+nav{
+ display:flex;overflow:auto;gap:8px;
+ padding:12px 16px;position:sticky;top:0;
+ background:#0b1220;z-index:5
+}
+button,select,input{
+ background:#1e293b;color:#f8fafc;
+ border:1px solid #334155;border-radius:8px;
+ padding:10px;font-size:16px
+}
 button{cursor:pointer;white-space:nowrap}
 button.active{background:#2563eb}
-.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:10px}
-.card{background:#172235;border:1px solid #26354a;border-radius:12px;padding:14px;overflow:hidden}
+.grid{
+ display:grid;
+ grid-template-columns:repeat(auto-fit,minmax(150px,1fr));
+ gap:10px
+}
+.card{
+ background:#172235;border:1px solid #26354a;
+ border-radius:12px;padding:14px;overflow:hidden
+}
 .value{font-size:23px;font-weight:bold;margin:8px 0}
 .up{color:#f87171}
 .down{color:#60a5fa}
-.toolbar{display:flex;gap:8px;flex-wrap:wrap;margin-bottom:14px}
+.good{color:#4ade80}
+.warn{color:#fbbf24}
+.toolbar{
+ display:flex;gap:8px;flex-wrap:wrap;
+ margin-bottom:14px;align-items:center
+}
+.toolbar input,.toolbar select{max-width:100%}
 .table-wrap{overflow:auto}
-table{border-collapse:collapse;width:100%;font-size:13px;white-space:nowrap}
-td,th{padding:12px 8px;border-bottom:1px solid #334155;text-align:left}
+table{
+ border-collapse:collapse;width:100%;
+ font-size:13px;white-space:nowrap
+}
+td,th{
+ padding:12px 8px;border-bottom:1px solid #334155;
+ text-align:left
+}
 th{color:#94a3b8}
 tr[data-ticker]{cursor:pointer}
-.notice{padding:12px;background:#1e293b;border-radius:8px;font-size:13px;line-height:1.6}
+.notice{
+ padding:12px;background:#1e293b;
+ border-radius:8px;font-size:13px;line-height:1.6
+}
 svg{width:100%;height:auto}
-dialog{background:#172235;color:white;border:1px solid #334155;border-radius:14px;width:92%;max-width:650px}
+dialog{
+ background:#172235;color:white;
+ border:1px solid #334155;border-radius:14px;
+ width:94%;max-width:650px;max-height:88vh;
+ overflow:auto
+}
+dialog::backdrop{background:#0009}
 footer{padding:20px;color:#94a3b8;font-size:12px}
+a{color:#60a5fa}
+.bar{
+ background:#334155;height:8px;
+ border-radius:5px;overflow:hidden;margin:8px 0
+}
+.bar span{display:block;height:100%}
+.stat-button{
+ text-align:left;width:100%;white-space:normal
+}
+.stat-button.active{border-color:#60a5fa}
+.stock-card{margin-bottom:10px}
+.stock-head{
+ display:flex;justify-content:space-between;
+ gap:10px;align-items:center
+}
+.stock-details{
+ display:grid;grid-template-columns:repeat(3,1fr);
+ gap:8px;margin-top:12px
+}
+.stock-details div{font-size:13px}
+.pill{
+ display:inline-block;background:#26354a;
+ padding:4px 7px;border-radius:5px;
+ font-size:11px;margin:3px 3px 0 0
+}
+@media(max-width:480px){
+ main{padding:12px}
+ .grid{grid-template-columns:repeat(2,minmax(0,1fr))}
+ .value{font-size:20px}
+ .toolbar input[type=search]{width:100%}
+ .card{padding:12px}
+}
 </style>
 </head>
 <body>
+
 <header>
 <h1>GLOBAL MARKET</h1>
-<div class="muted">경제지표 통합 Dashboard</div>
+<div class="muted">
+경제지표 통합 Dashboard V2.0
+</div>
 <p id="updated" class="muted">데이터 확인 중</p>
 <button id="reload">데이터 다시 불러오기</button>
 </header>
+
 <nav id="nav"></nav>
 <main id="main"></main>
+
 <dialog id="detail">
 <button id="close">닫기</button>
 <div id="detailContent"></div>
 </dialog>
+
 <footer>
-RSI는 기술적 분석 지표이며 매수·매도 확정 신호가 아닙니다.
-선물 연속계약에는 롤오버 영향이 포함될 수 있습니다.
+RSI는 기술적 분석 지표이며 매수·매도 확정 신호가
+아닙니다. 일봉 데이터는 실시간 시세와 다를 수
+있습니다. 선물 연속계약에는 롤오버 영향이
+포함될 수 있습니다.
 </footer>
+
 <script>
 "use strict";
 
 let data = {};
 let page = 0;
 let visibleStocks = [];
+let lowLimit = 30;
+let highLimit = 70;
+let extremeLow = 20;
+let extremeHigh = 80;
 
 const menus = [
- "시장 종합","환율·금리·원자재","VIX·공포탐욕",
- "국내 섹터","미국 섹터","RSI 과매도",
- "RSI 과매수","RSI 신규 진입·탈출","수집 상태"
+ "시장 종합",
+ "환율·금리·원자재",
+ "VIX·공포탐욕",
+ "국내 섹터",
+ "미국 섹터",
+ "RSI 과매도",
+ "RSI 과매수",
+ "RSI 신규 진입·탈출",
+ "수집 상태",
+ "시장별 RSI",
+ "섹터별 RSI"
+];
+
+const marketNames = [
+ "S&P 500",
+ "NASDAQ 100",
+ "KOSPI 200",
+ "KOSDAQ 150"
 ];
 
 const $ = id => document.getElementById(id);
+
 const esc = value => String(value ?? "").replace(
- /[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",
- '"':"&quot;","'":"&#39;"}[c])
+ /[&<>"']/g,
+ c => ({
+  "&":"&amp;",
+  "<":"&lt;",
+  ">":"&gt;",
+  '"':"&quot;",
+  "'":"&#39;"
+ }[c])
 );
-const fmt = (n,d=2) => typeof n === "number" &&
- Number.isFinite(n) ? n.toLocaleString("ko-KR",{
- maximumFractionDigits:d,minimumFractionDigits:d
- }) : "—";
+
+const fmt = (n,d=2) =>
+ typeof n === "number" && Number.isFinite(n)
+ ? n.toLocaleString("ko-KR",{
+   maximumFractionDigits:d,
+   minimumFractionDigits:d
+ })
+ : "—";
+
+const valid = s =>
+ Number.isFinite(s.rsi) && !s.stale;
 
 function change(n,suffix="%"){
- return `<span class="${n>0?"up":n<0?"down":""}">
- ${n>0?"+":""}${fmt(n)}${n==null?"":suffix}</span>`;
+ return `<span class="${
+  n>0?"up":n<0?"down":""
+ }">${
+  n>0?"+":""
+ }${fmt(n)}${
+  Number.isFinite(n)?suffix:""
+ }</span>`;
 }
 
-function chart(history=[],rsi=false){
- const vals=history.map(x=>x.value).filter(Number.isFinite);
- if(vals.length<2)return '<small>차트 데이터 없음</small>';
- const lo=rsi?0:Math.min(...vals);
- const hi=rsi?100:Math.max(...vals);
- const y=v=>90-(v-lo)/(hi-lo||1)*80;
- const points=vals.map((v,i)=>
- `${i/(vals.length-1)*300},${y(v)}`).join(" ");
+function chart(history=[],mode="price"){
+ const vals = history.map(x=>x.value)
+  .filter(Number.isFinite);
+
+ if(vals.length<2){
+  return '<small>차트 데이터 없음</small>';
+ }
+
+ const fixed = mode==="rsi" || mode==="cnn";
+
+ const lo = fixed?0:Math.min(...vals);
+ const hi = fixed?100:Math.max(...vals);
+
+ const y = v=>90-(v-lo)/(hi-lo||1)*80;
+
+ const points = vals.map((v,i)=>
+  `${i/(vals.length-1)*300},${y(v)}`
+ ).join(" ");
+
+ const lines = mode==="rsi"
+  ? [lowLimit,highLimit]
+  : mode==="cnn" ? [25,50,75] : [];
+
  return `<svg viewBox="0 0 300 100">
- ${rsi?[30,70].map(v=>`<line x1="0" x2="300"
- y1="${y(v)}" y2="${y(v)}" stroke="#64748b"
- stroke-dasharray="4 4"/><text x="2" y="${y(v)-3}"
- fill="#94a3b8" font-size="9">${v}</text>`).join(""):""}
+ ${lines.map(v=>`
+  <line x1="0" x2="300"
+   y1="${y(v)}" y2="${y(v)}"
+   stroke="#64748b"
+   stroke-dasharray="4 4"/>
+  <text x="2" y="${y(v)-3}"
+   fill="#94a3b8" font-size="9">${v}</text>
+ `).join("")}
  <polyline points="${points}" fill="none"
- stroke="#60a5fa" stroke-width="1.5"/>
+  stroke="#60a5fa" stroke-width="1.5"/>
  </svg>`;
 }
 
 function cards(items){
  const entries=Object.entries(items||{});
- if(!entries.length)return '<div class="notice">데이터 미수집 또는 공급처 이용 조건 확인 대기</div>';
- return `<div class="grid">${entries.map(([name,x])=>`
+
+ if(!entries.length){
+  return `<div class="notice">
+  데이터 미수집 또는 공급처 이용 조건 확인 대기
+  </div>`;
+ }
+
+ return `<div class="grid">${
+ entries.map(([name,x])=>`
  <article class="card">
  <small>${esc(name)}</small>
- <div class="value">${fmt(x.value)}${x.rate?"%":""}</div>
- ${change(x.rate?x.change_bp:x.change_pct,x.rate?" bp":"%")}
- ${chart(x.history)}
- <small>5일 ${fmt(x.return_5d)}% · 20일 ${fmt(x.return_20d)}%</small>
+
+ <div class="value">
+ ${fmt(x.value)}${x.rate||x.unit==="%"?"%":""}
+ </div>
+
+ ${change(
+  x.rate?x.change_bp:x.change_pct,
+  x.rate?" bp":"%"
+ )}
+
+ ${chart(x.history||[])}
+
+ <small>
+ 5일 ${fmt(x.return_5d)}% ·
+ 20일 ${fmt(x.return_20d)}%
+ </small>
+
  <br><small>YTD ${fmt(x.ytd)}%</small>
- <br><small>${esc(x.date)} · ${esc(x.source)}</small>
+
+ <br><small>
+ ${esc(x.date)} · ${esc(x.source)}
+ </small>
+
  <br><small>${esc(x.quality||"")}</small>
- </article>`).join("")}</div>`;
+
+ ${x.coverage?`
+ <br><small>표본 ${esc(x.coverage)}</small>
+ `:""}
+
+ ${x.stale?`
+ <p class="warn">이전 데이터</p>
+ `:""}
+ </article>`
+ ).join("")
+ }</div>`;
+}
+
+function cnnCard(){
+ const f=data.fear_greed||{};
+ const score=f.value;
+ const ok=Number.isFinite(score)
+  && score>=0 && score<=100;
+
+ const ratings={
+  "extreme fear":"극단적 공포",
+  "fear":"공포",
+  "neutral":"중립",
+  "greed":"탐욕",
+  "extreme greed":"극단적 탐욕"
+ };
+
+ const rating=ok
+  ? ratings[String(f.rating||"").toLowerCase()]
+    || String(f.rating||"분류 미제공")
+  : "미수집";
+
+ const colors=[
+  "#dc2626","#f97316","#eab308",
+  "#84cc16","#16a34a"
+ ];
+
+ const gauge=colors.map((color,i)=>{
+  const a=Math.PI-i*Math.PI/5;
+  const b=Math.PI-(i+1)*Math.PI/5;
+
+  return `<path d="M
+   ${150+110*Math.cos(a)}
+   ${130-110*Math.sin(a)}
+   A110 110 0 0 1
+   ${150+110*Math.cos(b)}
+   ${130-110*Math.sin(b)}"
+   stroke="${color}" stroke-width="18"
+   fill="none"/>`;
+ }).join("");
+
+ const angle=Math.PI*(1-(ok?score:50)/100);
+
+ const needle=ok?`
+  <line x1="150" y1="130"
+   x2="${150+90*Math.cos(angle)}"
+   y2="${130-90*Math.sin(angle)}"
+   stroke="#f8fafc" stroke-width="3"/>
+  <circle cx="150" cy="130" r="5"
+   fill="#f8fafc"/>
+ `:"";
+
+ return `<article class="card">
+
+ <h3>CNN Fear & Greed Index</h3>
+
+ <svg viewBox="0 0 300 180">
+ ${gauge}${needle}
+
+ <text x="150" y="105" text-anchor="middle"
+  font-size="30" font-weight="bold"
+  fill="#e5e7eb">${fmt(score,1)}</text>
+
+ <text x="150" y="160" text-anchor="middle"
+  font-size="17" fill="#e5e7eb">
+  ${esc(rating)}
+ </text>
+
+ <text x="30" y="148" font-size="10"
+  fill="#94a3b8">0</text>
+ <text x="260" y="148" font-size="10"
+  fill="#94a3b8">100</text>
+ </svg>
+
+ <div class="grid">
+ ${[
+  ["전일",f.previous_close],
+  ["1주 전",f.previous_1_week],
+  ["1개월 전",f.previous_1_month],
+  ["1년 전",f.previous_1_year]
+ ].map(([name,value])=>`
+ <div class="card">
+  <small>${name}</small>
+  <div class="value">${fmt(value,1)}</div>
+ </div>`).join("")}
+ </div>
+
+ <h3>공포탐욕지수 추이</h3>
+ ${chart(f.history||[],"cnn")}
+
+ <p class="muted">
+ 기준일: ${esc(f.date||"미수집")}
+ </p>
+
+ <p class="notice">
+ ${esc(f.status||"미연동")}
+ ${f.stale?" / 이전 정상 데이터":""}
+ </p>
+
+ <a href="https://www.cnn.com/markets/fear-and-greed"
+ target="_blank" rel="noopener">
+ CNN 공식 페이지
+ </a>
+
+ </article>`;
+}
+
+function signals(s){
+ const r=s.rsi;
+ const p=s.previous_rsi;
+ const out=[];
+
+ if(!Number.isFinite(r)||
+    !Number.isFinite(p))return out;
+
+ if(p>lowLimit&&r<=lowLimit)
+  out.push("신규 과매도");
+
+ if(p<=lowLimit&&r>lowLimit)
+  out.push("과매도 탈출");
+
+ if(p<highLimit&&r>=highLimit)
+  out.push("신규 과매수");
+
+ if(p>=highLimit&&r<highLimit)
+  out.push("과매수 탈출");
+
+ if(r<=lowLimit&&r<p)
+  out.push("과매도 심화");
+
+ if(r<=lowLimit&&r>p)
+  out.push("과매도 회복 중");
+
+ if(r>=highLimit&&r>p)
+  out.push("과매수 심화");
+
+ if(r>=highLimit&&r<p)
+  out.push("과매수 완화");
+
+ return out;
+}
+
+function classification(s){
+ if(s.rsi<=extremeLow)return "극단적 과매도";
+ if(s.rsi<=lowLimit)return "과매도";
+ if(s.rsi>=extremeHigh)return "극단적 과매수";
+ if(s.rsi>=highLimit)return "과매수";
+ return "중립";
+}
+
+function streak(s){
+ const test=s.rsi<=lowLimit
+  ? v=>v<=lowLimit
+  : s.rsi>=highLimit
+  ? v=>v>=highLimit
+  : ()=>false;
+
+ let n=0;
+ const h=s.rsi_history||[];
+
+ for(let i=h.length-1;i>=0;i--){
+  if(test(h[i].value))n++;
+  else break;
+ }
+
+ return n;
+}
+
+function stats(rows){
+ const good=rows.filter(valid);
+ const values=good.map(s=>s.rsi)
+  .sort((a,b)=>a-b);
+
+ const n=values.length;
+ const low=values.filter(v=>v<=lowLimit).length;
+ const high=values.filter(v=>v>=highLimit).length;
+
+ const share=x=>n?x/n*100:null;
+
+ const meanField=key=>{
+  const a=good.map(s=>s[key])
+   .filter(Number.isFinite);
+  return a.length
+   ? a.reduce((x,y)=>x+y,0)/a.length
+   : null;
+ };
+
+ return {
+  total:rows.length,
+  valid:n,
+  low,
+  high,
+  lowPct:share(low),
+  highPct:share(high),
+  extremeLow:values.filter(
+   v=>v<=extremeLow
+  ).length,
+  extremeHigh:values.filter(
+   v=>v>=extremeHigh
+  ).length,
+  mean:n?values.reduce((a,b)=>a+b,0)/n:null,
+  median:n?(
+   values[Math.floor((n-1)/2)]
+   +values[Math.floor(n/2)]
+  )/2:null,
+  coverage:rows.length?n/rows.length*100:null,
+  daily:meanField("change_pct"),
+  monthly:meanField("return_20d")
+ };
+}
+
+function thresholdControls(){
+ return `<div class="toolbar">
+ <label>과매도
+ <input id="lowLimit" type="number"
+ min="15" max="40" step="1"
+ value="${lowLimit}" style="width:70px">
+ </label>
+
+ <label>과매수
+ <input id="highLimit" type="number"
+ min="60" max="90" step="1"
+ value="${highLimit}" style="width:70px">
+ </label>
+
+ <label>극단적 과매도
+ <input id="extremeLow" type="number"
+ min="0" max="${lowLimit}" step="1"
+ value="${extremeLow}" style="width:70px">
+ </label>
+
+ <label>극단적 과매수
+ <input id="extremeHigh" type="number"
+ min="${highLimit}" max="100" step="1"
+ value="${extremeHigh}" style="width:70px">
+ </label>
+ </div>`;
+}
+
+function bindThresholds(callback){
+ ["lowLimit","highLimit",
+  "extremeLow","extremeHigh"].forEach(id=>{
+
+  $(id).addEventListener("change",()=>{
+   lowLimit=Math.max(
+    15,Math.min(40,
+    Number($("lowLimit").value)||30)
+   );
+
+   highLimit=Math.max(
+    60,Math.min(90,
+    Number($("highLimit").value)||70)
+   );
+
+   extremeLow=Math.max(
+    0,Math.min(lowLimit,
+    Number($("extremeLow").value))
+   );
+
+   extremeHigh=Math.max(
+    highLimit,Math.min(100,
+    Number($("extremeHigh").value))
+   );
+
+   $("lowLimit").value=lowLimit;
+   $("highLimit").value=highLimit;
+   $("extremeLow").value=extremeLow;
+   $("extremeHigh").value=extremeHigh;
+   $("extremeLow").max=lowLimit;
+   $("extremeHigh").min=highLimit;
+
+   callback();
+  });
+ });
 }
 
 function stockPage(){
  const stocks=Object.values(data.stocks||{});
- const sectors=[...new Set(stocks.map(s=>s.sector))].sort();
+
+ const sectors=[...new Set(
+  stocks.map(s=>s.sector||"미분류")
+ )].sort();
+
+ let selected=page===5?"low":
+  page===6?"high":"events";
 
  $("main").innerHTML=`
  <h2>${menus[page]}</h2>
- <div class="notice">일봉 RSI(14) · Wilder 방식 · 확정 거래일 기준</div>
- <p class="muted">분석 성공 ${esc(data.rsi_coverage?.success??"—")}
+
+ <div class="notice">
+ 일봉 RSI(14) · Wilder 방식 · 확정 거래일 기준.
+ 오래된 데이터와 수집 실패 종목은
+ 현재 RSI 순위에서 제외합니다.
+ </div>
+
+ <p class="muted">
+ 분석 성공 ${esc(data.rsi_coverage?.success??"—")}
  / ${esc(data.rsi_coverage?.total??"—")} 종목
- · ${esc(data.rsi_coverage?.date??"미수집")}</p>
+ </p>
+
+ ${thresholdControls()}
+
  <div class="toolbar">
+
  <select id="marketFilter">
- <option value="">전체 지수</option>
- <option>NASDAQ 100</option><option>S&P 500</option>
+ <option value="">전체 시장</option>
+ <option value="US">미국 전체</option>
+ <option value="KR">한국 전체</option>
+ ${marketNames.map(m=>
+  `<option>${esc(m)}</option>`
+ ).join("")}
  </select>
- <select id="sectorFilter"><option value="">전체 섹터</option>
- ${sectors.map(s=>`<option>${esc(s)}</option>`).join("")}</select>
- <input id="search" placeholder="종목명 / Ticker" size="12">
- <input id="threshold" type="number" min="0" max="100"
- value="${page===6?70:30}" style="width:85px">
+
+ <select id="sectorFilter">
+ <option value="">전체 섹터</option>
+ ${sectors.map(s=>
+  `<option>${esc(s)}</option>`
+ ).join("")}
+ </select>
+
+ <input id="search" type="search"
+ placeholder="종목명 / Ticker">
+
+ <select id="sort">
+ <option value="auto">기본 정렬</option>
+ <option value="rsiAsc">RSI 낮은 순</option>
+ <option value="rsiDesc">RSI 높은 순</option>
+ <option value="rise">RSI 상승폭 순</option>
+ <option value="fall">RSI 하락폭 순</option>
+ <option value="daily">일간 상승률 순</option>
+ <option value="monthly">20일 상승률 순</option>
+ <option value="volume">거래량 배율 순</option>
+ <option value="drawdown">52주 고점 하락률 순</option>
+ </select>
+
  <select id="volumeFilter">
  <option value="0">전체 거래량</option>
  <option value="2">거래량 2배 이상</option>
  </select>
+
  <button id="csv">CSV 저장</button>
+
  </div>
+
  <div id="stockStats"></div>
- <div class="table-wrap" id="stockTable"></div>`;
+ <div id="stockTable"></div>`;
+
+ const tests={
+  all:s=>true,
+  low:s=>s.rsi<=lowLimit,
+  high:s=>s.rsi>=highLimit,
+  extremeLow:s=>s.rsi<=extremeLow,
+  extremeHigh:s=>s.rsi>=extremeHigh,
+  events:s=>signals(s).some(
+   x=>x.includes("신규")||x.includes("탈출")
+  ),
+  lowEntry:s=>signals(s).includes("신규 과매도"),
+  lowExit:s=>signals(s).includes("과매도 탈출"),
+  highEntry:s=>signals(s).includes("신규 과매수"),
+  highExit:s=>signals(s).includes("과매수 탈출")
+ };
 
  function filter(){
   const m=$("marketFilter").value;
   const sector=$("sectorFilter").value;
   const q=$("search").value.toLowerCase();
-  const threshold=Number($("threshold").value);
   const volume=Number($("volumeFilter").value);
+
   const base=stocks.filter(s=>
-   (!m||s.markets.includes(m))&&(!sector||s.sector===sector)&&
+   (!m||s.country===m||
+    (s.markets||[]).includes(m))&&
+   (!sector||s.sector===sector)&&
    `${s.ticker} ${s.name}`.toLowerCase().includes(q)
   );
-  const low=base.filter(s=>s.rsi<=30).length;
-  const high=base.filter(s=>s.rsi>=70).length;
 
-  $("stockStats").innerHTML=`<div class="grid">
-   <div class="card"><small>RSI 30 이하</small>
-   <div class="value down">${low}</div>
-   ${fmt(base.length?low/base.length*100:null)}%</div>
-   <div class="card"><small>RSI 70 이상</small>
-   <div class="value up">${high}</div>
-   ${fmt(base.length?high/base.length*100:null)}%</div>
-   </div>`;
+  const good=base.filter(valid);
+  const t=stats(base);
 
-  visibleStocks=base.filter(s=>
-   (page===5?s.rsi<=threshold:page===6?s.rsi>=threshold:
-    s.signals.length>0)&&(!volume||s.volume_ratio>=volume)
-  ).sort((a,b)=>page===6?b.rsi-a.rsi:a.rsi-b.rsi);
+  const cardsList=[
+   ["all","정상 분석",good.length],
+   ["low",`RSI ${lowLimit} 이하`,t.low],
+   ["high",`RSI ${highLimit} 이상`,t.high],
+   ["extremeLow","극단적 과매도",t.extremeLow],
+   ["extremeHigh","극단적 과매수",t.extremeHigh],
+   ["events","전체 진입·탈출",
+    good.filter(tests.events).length],
+   ["lowEntry","과매도 진입",
+    good.filter(tests.lowEntry).length],
+   ["lowExit","과매도 탈출",
+    good.filter(tests.lowExit).length],
+   ["highEntry","과매수 진입",
+    good.filter(tests.highEntry).length],
+   ["highExit","과매수 탈출",
+    good.filter(tests.highExit).length]
+  ];
 
-  $("stockTable").innerHTML=`<p>검색 결과 ${visibleStocks.length}종목</p>
-  <table><thead><tr><th>종목</th><th>RSI</th><th>전일 RSI</th>
-  <th>주가</th><th>등락률</th><th>5일</th><th>20일</th>
-  <th>거래량 배율</th><th>지속일</th><th>신호</th>
-  </tr></thead><tbody>${visibleStocks.map(s=>`
-  <tr data-ticker="${esc(s.ticker)}">
-  <td><b>${esc(s.ticker)}</b><br>${esc(s.name)}
-  <br><small>${esc(s.markets.join(" / "))}</small></td>
-  <td class="${s.rsi<=30?"down":s.rsi>=70?"up":""}">
-  <b>${fmt(s.rsi)}</b>${s.rsi<=20||s.rsi>=80?" ★":""}</td>
-  <td>${fmt(s.previous_rsi)}</td>
-  <td>${fmt(s.value)}</td><td>${change(s.change_pct)}</td>
-  <td>${change(s.return_5d)}</td><td>${change(s.return_20d)}</td>
-  <td>${fmt(s.volume_ratio)}x</td><td>${s.streak}</td>
-  <td>${esc(s.signals.join(", "))}</td></tr>`).join("")}
-  </tbody></table>`;
+  $("stockStats").innerHTML=`
+  <p class="muted">
+  대상 ${base.length} · 유효 ${t.valid} ·
+  분석률 ${fmt(t.coverage,1)}%
+  </p>
 
-  document.querySelectorAll("tr[data-ticker]").forEach(row=>{
-   row.onclick=()=>showStock(row.dataset.ticker);
+  <div class="grid">
+  ${cardsList.map(([key,name,n])=>`
+  <button class="card stat-button
+   ${selected===key?"active":""}"
+   data-filter="${key}">
+   <small>${esc(name)}</small>
+   <div class="value">${n}</div>
+  </button>`).join("")}
+  </div>`;
+
+  document.querySelectorAll("[data-filter]")
+   .forEach(b=>b.onclick=()=>{
+    selected=b.dataset.filter;
+    filter();
+   });
+
+  visibleStocks=good.filter(s=>
+   tests[selected](s)&&
+   (!volume||
+    (Number.isFinite(s.volume_ratio)&&
+     s.volume_ratio>=volume))
+  );
+
+  const sort=$("sort").value;
+
+  const rules={
+   rsiAsc:["rsi",1],
+   rsiDesc:["rsi",-1],
+   rise:["rsi_change",-1],
+   fall:["rsi_change",1],
+   daily:["change_pct",-1],
+   monthly:["return_20d",-1],
+   volume:["volume_ratio",-1],
+   drawdown:["high52_gap",1]
+  };
+
+  const [key,direction]=rules[sort]||
+   ["rsi",
+    ["high","extremeHigh","highEntry","highExit"]
+     .includes(selected)?-1:1];
+
+  visibleStocks.sort((a,b)=>{
+   const x=a[key],y=b[key];
+   if(!Number.isFinite(x))return Number.isFinite(y)?1:0;
+   if(!Number.isFinite(y))return -1;
+   return (x-y)*direction;
   });
+
+  $("stockTable").innerHTML=`
+  <p>검색 결과 ${visibleStocks.length}종목</p>
+
+  ${visibleStocks.map((s,i)=>`
+  <article class="card stock-card">
+
+   <div class="stock-head">
+    <div>
+     <b>${i+1}. ${esc(s.name)}</b>
+     <br><small>${esc(s.ticker)} ·
+      ${esc(s.sector)}</small>
+     <br><small>
+      ${esc((s.markets||[]).join(" / "))}
+     </small>
+    </div>
+
+    <div>
+     <small>RSI(14)</small>
+     <div class="value ${
+      s.rsi<=lowLimit?"down":
+      s.rsi>=highLimit?"up":""
+     }">${fmt(s.rsi,1)}</div>
+    </div>
+   </div>
+
+   <div class="stock-details">
+    <div><small>일간</small><br>
+     ${change(s.change_pct)}</div>
+    <div><small>20일</small><br>
+     ${change(s.return_20d)}</div>
+    <div><small>RSI 변화</small><br>
+     ${change(s.rsi_change,"")}</div>
+    <div><small>주가</small><br>
+     ${fmt(s.value)}</div>
+    <div><small>거래량 배율</small><br>
+     ${fmt(s.volume_ratio)}x</div>
+    <div><small>지속일</small><br>
+     ${streak(s)}일</div>
+   </div>
+
+   <p>
+    <span class="pill">
+    ${classification(s)}</span>
+    ${signals(s).map(x=>
+     `<span class="pill">${esc(x)}</span>`
+    ).join("")}
+   </p>
+
+   <small>기준일 ${esc(s.date)}</small>
+
+   <button data-ticker="${esc(s.ticker)}"
+    style="width:100%;margin-top:10px">
+    상세 분석
+   </button>
+
+  </article>`).join("")}
+
+  ${visibleStocks.length?"":`
+   <div class="notice">
+   조건에 해당하는 유효 종목이 없습니다.
+   수집 상태를 확인하세요.
+   </div>
+  `}`;
+
+  document.querySelectorAll("[data-ticker]")
+   .forEach(b=>b.onclick=()=>
+    showStock(b.dataset.ticker)
+   );
  }
 
- ["marketFilter","sectorFilter","search","threshold","volumeFilter"]
- .forEach(id=>$(id).addEventListener("input",filter));
+ ["marketFilter","sectorFilter","search",
+  "sort","volumeFilter"].forEach(id=>
+   $(id).addEventListener("input",filter)
+  );
+
+ bindThresholds(filter);
 
  $("csv").onclick=()=>{
-  const fields=["ticker","name","sector","rsi","previous_rsi",
-   "value","change_pct","volume_ratio","streak","date"];
+  const fields=[
+   "ticker","name","country","sector",
+   "rsi","previous_rsi","rsi_change",
+   "value","change_pct","return_5d",
+   "return_20d","volume_ratio",
+   "ma20_gap","ma60_gap","ma200_gap",
+   "high52_gap","low52_gap","date","signals"
+  ];
+
   const cell=v=>{
    let s=String(v??"");
-   if(/^[=+\-@\t\r]/.test(s)&&typeof v!=="number")s="'"+s;
+   if(/^[=+\-@\t\r]/.test(s)&&
+      typeof v!=="number")s="'"+s;
    return '"'+s.replace(/"/g,'""')+'"';
   };
-  const text=[fields.join(","),...visibleStocks.map(
-   s=>fields.map(f=>cell(s[f])).join(","))].join("\n");
-  const url=URL.createObjectURL(new Blob(["\uFEFF"+text],
-   {type:"text/csv;charset=utf-8"}));
+
+  const text=[
+   fields.join(","),
+   ...visibleStocks.map(s=>
+    fields.map(f=>cell(
+     f==="signals"?signals(s).join(";"):s[f]
+    )).join(",")
+   )
+  ].join("\n");
+
+  const url=URL.createObjectURL(
+   new Blob(["\uFEFF"+text],{
+    type:"text/csv;charset=utf-8"
+   })
+  );
+
   const a=document.createElement("a");
-  a.href=url;a.download="rsi.csv";a.click();
+  a.href=url;
+  a.download="rsi.csv";
+  a.click();
+
   setTimeout(()=>URL.revokeObjectURL(url),1000);
  };
+
  filter();
 }
 
 function showStock(ticker){
- const s=data.stocks[ticker];
+ const s=(data.stocks||{})[ticker];
  if(!s)return;
- $("detailContent").innerHTML=`<h2>${esc(s.name)} (${esc(ticker)})</h2>
- <p>${esc(s.sector)} · ${esc(s.date)}</p>
- <h3>주가 추이</h3>${chart(s.history)}
- <h3>RSI(14) · ${fmt(s.rsi)}</h3>${chart(s.rsi_history,true)}
- <p>RSI 변화량: ${fmt(s.rsi_change)}</p>`;
+
+ const fields=[
+  ["현재 수정주가",fmt(s.value)],
+  ["RSI(14)",fmt(s.rsi)],
+  ["전일 RSI",fmt(s.previous_rsi)],
+  ["RSI 변화",change(s.rsi_change,"")],
+  ["RSI 5일 변화",change(s.rsi_change_5d,"")],
+  ["RSI 20일 변화",change(s.rsi_change_20d,"")],
+  ["거래량 배율",fmt(s.volume_ratio)+"x"],
+  ["20일 이동평균",fmt(s.ma20)],
+  ["60일 이동평균",fmt(s.ma60)],
+  ["200일 이동평균",fmt(s.ma200)],
+  ["20일 이격률",change(s.ma20_gap)],
+  ["60일 이격률",change(s.ma60_gap)],
+  ["200일 이격률",change(s.ma200_gap)],
+  ["52주 고점 대비",change(s.high52_gap)],
+  ["52주 저점 대비",change(s.low52_gap)],
+  ["연속 과매수·과매도",streak(s)+"일"]
+ ];
+
+ $("detailContent").innerHTML=`
+ <h2>${esc(s.name)} (${esc(ticker)})</h2>
+
+ <p class="muted">
+ ${esc(s.sector)} · ${esc(s.date)}
+ </p>
+
+ <div class="grid">
+ ${fields.map(([name,value])=>`
+  <div class="card">
+   <small>${name}</small>
+   <div class="value">${value}</div>
+  </div>`).join("")}
+ </div>
+
+ <h3>주가 추이</h3>
+ ${chart(s.history||[])}
+
+ <h3>RSI(14) 추이</h3>
+ ${chart(s.rsi_history||[],"rsi")}
+
+ <p>RSI 상태: ${esc(classification(s))}</p>
+ <p>${esc(signals(s).join(", "))}</p>
+ <p class="muted">${esc(s.quality||"")}</p>
+ <p class="muted">공급처: ${esc(s.source)}</p>
+
+ <p class="muted">
+ 최근 저장된 RSI 이력 범위 내에서 지속일을
+ 계산합니다.
+ </p>`;
+
  $("detail").showModal();
+}
+
+function marketRsiPage(){
+ $("main").innerHTML=`
+ <h2>시장별 RSI 분석</h2>
+ ${thresholdControls()}
+ <div id="marketStats"></div>`;
+
+ function draw(){
+  const rows=Object.values(data.stocks||{});
+
+  $("marketStats").innerHTML=`
+  <div class="grid">
+
+  ${marketNames.map(m=>{
+   const selected=rows.filter(s=>
+    (s.markets||[]).includes(m)
+   );
+
+   const t=stats(selected);
+
+   const h=(data.rsi_history||{})[m]||[];
+
+   const latest=h[h.length-1];
+
+   const delta=n=>
+    h.length>n&&latest&&
+    Number.isFinite(latest.oversold_pct)&&
+    Number.isFinite(h[h.length-1-n].oversold_pct)
+    ? latest.oversold_pct-
+      h[h.length-1-n].oversold_pct
+    : null;
+
+   return `<article class="card">
+   <h3>${esc(m)}</h3>
+
+   <small>과매도 비중</small>
+   <div class="value down">
+   ${fmt(t.lowPct,1)}%</div>
+
+   <div class="bar">
+    <span style="background:#60a5fa;
+     width:${t.lowPct||0}%"></span>
+   </div>
+
+   <small>과매수 비중</small>
+   <div class="value up">
+   ${fmt(t.highPct,1)}%</div>
+
+   <div class="bar">
+    <span style="background:#f87171;
+     width:${t.highPct||0}%"></span>
+   </div>
+
+   <p>평균 RSI ${fmt(t.mean,1)}</p>
+   <p>중앙값 ${fmt(t.median,1)}</p>
+   <p>극단적 과매도 ${t.extremeLow}개</p>
+   <p>극단적 과매수 ${t.extremeHigh}개</p>
+
+   <small>
+   분석 ${t.valid}/${t.total}종목 ·
+   ${fmt(t.coverage,1)}%
+   </small>
+
+   <br><small>
+   기준일 ${
+    esc(data.rsi_summary?.[m]?.date||"미수집")
+   }
+   </small>
+
+   <h3>과매도 비중 이력</h3>
+   ${chart(h.map(x=>({
+    date:x.date,
+    value:x.oversold_pct
+   })))}
+
+   <small>고정 RSI 30 기준 · 저장 관측일</small>
+
+   <p>직전 관측 대비 ${change(delta(1)," %p")}</p>
+   <p>5개 관측 전 대비 ${change(delta(5)," %p")}</p>
+   <p>20개 관측 전 대비 ${change(delta(20)," %p")}</p>
+
+   </article>`;
+  }).join("")}
+  </div>
+
+  <p class="notice">
+  현재 비중은 사용자 설정값을 반영합니다.
+  과거 이력은 RSI 30 고정 기준이며 실제 수집된
+  관측일부터 누적됩니다. 휴장 및 수집 누락에
+  따라 관측 간격은 거래일과 다를 수 있습니다.
+  </p>`;
+ }
+
+ bindThresholds(draw);
+ draw();
+}
+
+function sectorRsiPage(){
+ $("main").innerHTML=`
+ <h2>섹터별 RSI 분석</h2>
+ ${thresholdControls()}
+
+ <div class="toolbar">
+ <select id="country">
+  <option value="">전체 국가</option>
+  <option value="US">미국</option>
+  <option value="KR">한국</option>
+ </select>
+ </div>
+
+ <div id="sectorStats"></div>`;
+
+ function draw(){
+  const country=$("country").value;
+  const groups={};
+
+  Object.values(data.stocks||{}).forEach(s=>{
+   if(country&&s.country!==country)return;
+
+   const key=(s.country||"")
+    +" / "+(s.sector||"미분류");
+
+   (groups[key]??=[]).push(s);
+  });
+
+  const entries=Object.entries(groups)
+   .map(([name,rows])=>[name,stats(rows)])
+   .sort((a,b)=>
+    (b[1].lowPct??-1)-(a[1].lowPct??-1)
+   );
+
+  $("sectorStats").innerHTML=`
+  <div class="notice">
+  한국 섹터는 기존 자체 테마 표본이며
+  공식 업종 분류가 아닙니다.
+  미분류 종목은 별도로 표시합니다.
+  </div>
+
+  <div class="table-wrap">
+  <table>
+  <thead><tr>
+   <th>섹터</th>
+   <th>유효/대상</th>
+   <th>평균 RSI</th>
+   <th>중앙값</th>
+   <th>과매도 수</th>
+   <th>과매도 비중</th>
+   <th>과매수 수</th>
+   <th>과매수 비중</th>
+   <th>일간 평균</th>
+   <th>20일 평균</th>
+  </tr></thead>
+  <tbody>
+
+  ${entries.map(([name,t])=>`
+   <tr>
+   <td>${esc(name)}
+    ${t.valid<5?'<br><small>표본 부족</small>':""}
+   </td>
+   <td>${t.valid}/${t.total}</td>
+   <td>${fmt(t.mean,1)}</td>
+   <td>${fmt(t.median,1)}</td>
+   <td>${t.low}</td>
+   <td class="down">${fmt(t.lowPct,1)}%</td>
+   <td>${t.high}</td>
+   <td class="up">${fmt(t.highPct,1)}%</td>
+   <td>${change(t.daily)}</td>
+   <td>${change(t.monthly)}</td>
+   </tr>`).join("")}
+
+  </tbody></table>
+  </div>
+
+  ${entries.length?"":`
+  <p class="notice">유효 섹터 데이터 없음</p>
+  `}`;
+ }
+
+ bindThresholds(draw);
+ $("country").onchange=draw;
+ draw();
 }
 
 function render(){
  $("nav").innerHTML=menus.map((m,i)=>
- `<button class="${page===i?"active":""}" data-page="${i}">${m}</button>`
+ `<button class="${page===i?"active":""}"
+ data-page="${i}">${m}</button>`
  ).join("");
- $("nav").querySelectorAll("button").forEach(b=>{
-  b.onclick=()=>{page=Number(b.dataset.page);render()};
+
+ $("nav").querySelectorAll("button")
+ .forEach(b=>{
+  b.onclick=()=>{
+   page=Number(b.dataset.page);
+   render();
+  };
  });
 
- const market=data.market||{};
- const indexNames=["KOSPI","KOSDAQ","NASDAQ Composite",
- "NASDAQ 100","S&P 500","Dow Jones","Russell 2000",
- "Nikkei 225","Hang Seng","EURO STOXX 50"];
+ if(page>=5&&page<=7){
+  stockPage();
+  return;
+ }
 
- if(page>=5&&page<=7){stockPage();return}
+ if(page===9){
+  marketRsiPage();
+  return;
+ }
+
+ if(page===10){
+  sectorRsiPage();
+  return;
+ }
+
+ const market=data.market||{};
+
+ const indexNames=[
+  "KOSPI","KOSDAQ","NASDAQ Composite",
+  "NASDAQ 100","S&P 500","Dow Jones",
+  "Russell 2000","Nikkei 225","Hang Seng",
+  "EURO STOXX 50"
+ ];
 
  let content="";
+
  if(page===0){
-  content=cards(Object.fromEntries(Object.entries(market)
-   .filter(([k])=>indexNames.includes(k))));
+  content=cards(Object.fromEntries(
+   Object.entries(market)
+   .filter(([k])=>indexNames.includes(k))
+  ));
+
+  content+=`
+  <h2>시장 심리</h2>
+  <div class="grid">
+  <div class="card">
+   <small>VIX</small>
+   <div class="value">${fmt(market.VIX?.value)}</div>
+  </div>
+  <div class="card">
+   <small>CNN 공포탐욕지수</small>
+   <div class="value">
+    ${fmt(data.fear_greed?.value,1)}
+   </div>
+   <small>${esc(data.fear_greed?.status||"미수집")}</small>
+  </div>
+  </div>
+
+  <h2>시장별 과매도 비중</h2>
+  <div class="grid">
+  ${marketNames.map(m=>{
+   const t=stats(Object.values(data.stocks||{})
+    .filter(s=>(s.markets||[]).includes(m)));
+
+   return `<div class="card">
+   <small>${esc(m)}</small>
+   <div class="value down">${fmt(t.lowPct,1)}%</div>
+   <small>RSI ≤ ${lowLimit} · ${t.valid}/${t.total}</small>
+   </div>`;
+  }).join("")}
+  </div>`;
  }
+
  if(page===1){
-  content=cards(Object.fromEntries(Object.entries(market)
-   .filter(([k])=>!indexNames.includes(k)&&k!=="VIX")));
+  content=cards(Object.fromEntries(
+   Object.entries(market).filter(([k])=>
+    !indexNames.includes(k)&&k!=="VIX"
+   )
+  ));
+
   content+="<h2>공식 금리</h2>"+cards(data.macro);
-  content+='<p class="notice">한국 금리 ECOS 연동은 후속 구현 대상입니다.</p>';
+
+  content+=`<p class="notice">
+   한국 금리 ECOS 연동은 후속 구현 대상입니다.
+  </p>`;
  }
+
  if(page===2){
-  content=cards(market.VIX?{VIX:market.VIX}:{});
-  content+='<div class="notice">CNN 공포탐욕지수: 미연동. <a style="color:#60a5fa" href="https://www.cnn.com/markets/fear-and-greed">공식 페이지</a></div>';
+  content=cards(
+   market.VIX?{VIX:market.VIX}:{}
+  );
+
+  content+="<h2>CNN 공포탐욕지수</h2>"
+   +cnnCard();
  }
+
  if(page===3){
-  content='<div class="notice">자체 선정 대표 종목의 동일가중 수익률입니다. 공식 업종지수가 아닙니다.</div><br>'+
-  cards(data.sectors_kr);
+  content=`<div class="notice">
+   자체 선정 대표 종목의 동일가중 수익률입니다.
+   공식 업종지수가 아닙니다.
+  </div><br>`+cards(data.sectors_kr);
  }
+
  if(page===4){
-  content='<div class="notice">미국 섹터 ETF 기준 대용지표</div><br>'+
-  cards(data.sectors_us);
+  content=`<div class="notice">
+   미국 섹터 ETF 기준 대용지표
+  </div><br>`+cards(data.sectors_us);
  }
+
  if(page===8){
-  content='<div class="table-wrap"><table>'+
-  Object.entries(data.status||{}).map(([k,v])=>
-   `<tr><td>${esc(k)}</td><td>${esc(v)}</td></tr>`).join("")+
-  '</table></div>';
+  const coverage=data.rsi_coverage||{};
+
+  content=`
+  <div class="notice">
+   전체 대상: ${esc(coverage.total??"—")}<br>
+   정상 분석: ${esc(coverage.success??"—")}<br>
+   수집 실패: ${esc(coverage.failed??"—")}
+  </div>
+
+  <h3>국가별 RSI 수집 상태</h3>
+
+  ${Object.entries(coverage.countries||{})
+   .map(([country,x])=>`
+   <div class="card">
+    <b>${esc(country)}</b>
+    <p>${esc(x.success)}/${esc(x.total)} 정상</p>
+    <small>기준일 ${esc(x.date||"미수집")}</small>
+   </div>`).join("")}
+
+  <h3>공급처별 수집 상태</h3>
+
+  <div class="table-wrap"><table>
+  ${Object.entries(data.status||{})
+   .map(([k,v])=>`
+   <tr><td>${esc(k)}</td><td>${esc(v)}</td></tr>`
+   ).join("")}
+  </table></div>
+
+  <h3>구성 종목 목록 갱신일</h3>
+
+  ${Object.entries(data.universe_updated_at||{})
+   .map(([k,v])=>`
+   <p>${esc(k)} · ${esc(v)}</p>`
+   ).join("")}
+
+  <h3>RSI 수집 실패 종목</h3>
+
+  <div class="table-wrap"><table>
+  ${Object.values(data.stocks||{})
+   .filter(s=>!valid(s))
+   .map(s=>`
+    <tr>
+     <td>${esc(s.ticker)}</td>
+     <td>${esc(s.name)}</td>
+     <td>${esc(s.error||"이전 데이터")}</td>
+     <td>${esc(s.date||"미수집")}</td>
+    </tr>`).join("")}
+  </table></div>`;
  }
- $("main").innerHTML=`<h2>${menus[page]}</h2>${content}`;
+
+ $("main").innerHTML=`
+ <h2>${menus[page]}</h2>${content}`;
 }
 
 async function load(){
  try{
-  const response=await fetch("./data.json?t="+Date.now(),{cache:"no-store"});
+  const response=await fetch(
+   "./data.json?t="+Date.now(),
+   {cache:"no-store"}
+  );
+
   if(!response.ok)throw new Error("No data");
-  data=await response.json();
-  $("updated").textContent="수집 작업 시각: "+
+
+  const next=await response.json();
+
+  if(!next||typeof next!=="object"||
+     Array.isArray(next)){
+   throw new Error("Invalid data");
+  }
+
+  data=next;
+
+  $("updated").textContent=
+   "수집 작업 시각: "+
    new Date(data.updated_at).toLocaleString("ko-KR");
+
  }catch(e){
-  $("updated").textContent="데이터 미생성 또는 조회 실패";
+  $("updated").textContent=
+   "데이터 조회 실패 / 기존 화면 데이터 유지";
  }
+
  render();
 }
+
 $("reload").onclick=load;
 $("close").onclick=()=>$("detail").close();
+
 load();
+
 </script>
 </body>
 </html>
