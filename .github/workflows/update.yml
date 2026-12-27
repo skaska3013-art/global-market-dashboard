@@ -1,14 +1,14 @@
-
 name: Global Market Update
 
 on:
   workflow_dispatch:
   schedule:
+    # UTC: keep the existing twice-daily schedule.
     - cron: '37 22 * * 1-6'
     - cron: '37 7 * * 1-5'
 
 permissions:
-  contents: read
+  contents: write
   pages: write
   id-token: write
 
@@ -20,239 +20,131 @@ jobs:
   update:
     runs-on: ubuntu-latest
     timeout-minutes: 60
-
     steps:
-      - uses: actions/checkout@v4
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          ref: main
+          persist-credentials: true
 
-      - uses: actions/setup-python@v5
+      - name: Setup Python
+        uses: actions/setup-python@v5
         with:
           python-version: '3.11'
+          cache: 'pip'
+          cache-dependency-path: '.github/workflows/update.yml'
 
       - name: Install dependencies
         run: |
           python -m pip install --upgrade pip
-          pip install pandas requests yfinance lxml exchange-calendars pykrx
+          python -m pip install 'pandas>=2.2,<3.0' 'requests>=2.31,<3' \
+            'yfinance>=0.2.60,<2' 'lxml>=5,<7' \
+            'exchange-calendars>=4.5,<5' 'pykrx>=1.0.48,<2'
 
-      - name: Validate Python syntax
+      - name: Validate Python and Wilder RSI
         run: |
           python -m py_compile update.py
-
-      - name: Test RSI calculations
-        run: |
-          python - <<'PY'
-          import pandas as pd
-          from update import (
-              wilder_rsi,
-              classify,
-              rsi_statistics,
-              analyze_stock,
-          )
-
-          assert wilder_rsi(
-              pd.Series(range(30))
-          ).iloc[-1] == 100
-
-          assert wilder_rsi(
-              pd.Series(range(30, 0, -1))
-          ).iloc[-1] == 0
-
-          assert wilder_rsi(
-              pd.Series([10]*30)
-          ).iloc[-1] == 50
-
-          assert "신규 과매도" in classify(30, 31)
-          assert "신규 과매수" in classify(70, 69)
-          assert "과매도 탈출" in classify(31, 30)
-          assert "과매수 탈출" in classify(69, 70)
-
-          prices = [
-              44.34, 44.09, 44.15, 43.61,
-              44.33, 44.83, 45.10, 45.42,
-              45.84, 46.08, 45.89, 46.03,
-              45.61, 46.28, 46.28
-          ]
-
-          value = wilder_rsi(
-              pd.Series(prices)
-          ).iloc[-1]
-
-          assert abs(value - 70.464135) < 0.001
-
-          rows = [
-              {"rsi": 20},
-              {"rsi": 30},
-              {"rsi": 50},
-              {"rsi": 70},
-              {"rsi": 80},
-              {"rsi": 10, "stale": True},
-          ]
-
-          stats = rsi_statistics(rows)
-
-          assert stats["total"] == 6
-          assert stats["valid"] == 5
-          assert stats["oversold"] == 2
-          assert stats["overbought"] == 2
-          assert stats["oversold_pct"] == 40
-          assert stats["overbought_pct"] == 40
-
-          dates = pd.bdate_range(
-              "2024-01-01", periods=300
-          )
-
-          close = pd.Series(
-              range(100, 400), index=dates
-          )
-
-          frame = pd.DataFrame({
-              "Close": close,
-              "High": close + 1,
-              "Low": close - 1,
-              "Volume": 1000,
-          })
-
-          row = analyze_stock(
-              {"ticker": "TEST"},
-              frame,
-              dates[-1].date()
-          )
-
-          assert row["rsi"] == 100
-          assert row["volume_ratio"] == 1
-          assert row["ma200"] is not None
-          assert row["high52_gap"] is not None
-
-          print("RSI calculation tests passed")
-          PY
+          python update.py --self-test
 
       - name: Validate JavaScript syntax
         run: |
           python - <<'PY'
-          import re
           from pathlib import Path
-
-          html = Path("index.html").read_text(
-              encoding="utf-8"
-          )
-
-          scripts = re.findall(
-              r"<script>(.*?)</script>",
-              html,
-              flags=re.S
-          )
-
-          assert scripts, "No JavaScript found"
-
-          Path("dashboard-check.js").write_text(
-              "\n".join(scripts),
-              encoding="utf-8"
-          )
+          import re
+          html=Path('index.html').read_text(encoding='utf-8')
+          blocks=re.findall(r'<script>(.*?)</script>', html, re.S)
+          assert len(blocks)==1, 'Exactly one inline JavaScript block required'
+          Path('dashboard-check.js').write_text(blocks[0], encoding='utf-8')
           PY
           node --check dashboard-check.js
+          rm -f dashboard-check.js
 
-      - name: Restore last successful data
+      - name: Restore last published data when branch has no data.json
         run: |
-          curl --fail --silent --show-error \
-            --max-time 60 \
-            https://skaska3013-art.github.io/global-market-dashboard/data.json \
-            -o previous.json || true
-
-          python - <<'PY'
+          if [ ! -s data.json ]; then
+            curl --fail --location --silent --show-error --retry 2 \
+              --max-time 30 \
+              'https://skaska3013-art.github.io/global-market-dashboard/data.json' \
+              --output previous.json || true
+            if [ -s previous.json ]; then
+              python - <<'PY'
           import json
           from pathlib import Path
-
-          p = Path("previous.json")
-
-          if p.exists():
-              try:
-                  d = json.loads(
-                      p.read_text(encoding="utf-8")
-                  )
-
-                  if isinstance(d, dict):
-                      Path("data.json").write_text(
-                          json.dumps(
-                              d,
-                              ensure_ascii=False
-                          ),
-                          encoding="utf-8"
-                      )
-
-                      print("Previous data restored")
-
-              except ValueError:
-                  print("Previous data invalid")
+          try:
+              src=Path('previous.json')
+              value=json.loads(src.read_text(encoding='utf-8'))
+              if not isinstance(value,dict):raise ValueError('Not a JSON object')
+              Path('data.json').write_text(json.dumps(value,ensure_ascii=False),encoding='utf-8')
+              print('Published data restored')
+          except Exception as e:
+              print('Published data unavailable:',e)
           PY
+            fi
+          fi
 
-      - name: Collect integrated market data
+      - name: Collect market, sentiment and country-specific RSI
         env:
-          ALLOW_YAHOO: ${{ vars.ALLOW_YAHOO }}
-          ALLOW_FRED: ${{ vars.ALLOW_FRED }}
-          ALLOW_MEMBERS: ${{ vars.ALLOW_MEMBERS }}
-          ALLOW_KR_MEMBERS: ${{ vars.ALLOW_KR_MEMBERS }}
-          ALLOW_CNN: ${{ vars.ALLOW_CNN }}
+          # Explicitly ON. Absent repository variables must not disable US collection.
+          ALLOW_YAHOO: 'true'
+          ALLOW_MEMBERS: 'true'
+          ALLOW_KR_MEMBERS: 'true'
+          ALLOW_CNN: 'true'
+          # FRED may have redistribution limitations; leave OFF unless permitted.
+          ALLOW_FRED: ${{ vars.ALLOW_FRED || 'false' }}
         run: |
           python update.py
 
-      - name: Prepare website
+      - name: Validate output schema and show collection diagnostics
+        run: |
+          python - <<'PY'
+          import json
+          from pathlib import Path
+          d=json.loads(Path('data.json').read_text(encoding='utf-8'))
+          assert isinstance(d.get('stocks'),dict)
+          assert isinstance(d.get('market'),dict)
+          assert isinstance(d.get('fear_greed'),dict)
+          coverage=d.get('rsi_coverage',{})
+          for m in ('US','KR'):
+              x=coverage.get('countries',{}).get(m)
+              assert isinstance(x,dict), f'Missing {m} collection diagnostics'
+              assert x.get('success',0)+x.get('failed',0)==x.get('total',0)
+              live=[s for s in d['stocks'].values() if s.get('market')==m and
+                    not s.get('stale') and isinstance(s.get('rsi'),(int,float))]
+              assert len(live)==x.get('success',0), f'{m}: success count mismatch'
+              print(f'{m}: {x.get("state")}, valid {x.get("success")}/{x.get("total")}, session {x.get("date")}')
+              for index,count in x.get('index_counts',{}).items():
+                  print(f'  {index}: {count} constituents')
+              if x.get('state')!='ok': print(f'  WARNING: {x.get("reason")}')
+          print('Macro data:', len(d['market']), 'CNN:', d['fear_greed'].get('status'))
+          PY
+
+      - name: Commit data only if changed
+        run: |
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          git add -f data.json
+          if git diff --cached --quiet; then
+            echo 'No data changes to commit'
+          else
+            git commit -m 'chore: update market and RSI daily data'
+            git push origin HEAD:main
+          fi
+
+      - name: Build static website artifact
         run: |
           mkdir -p public
           cp index.html data.json public/
           touch public/.nojekyll
           python -m json.tool public/data.json > /dev/null
 
-      - uses: actions/configure-pages@v5
+      - name: Configure GitHub Pages
+        uses: actions/configure-pages@v5
 
-      - uses: actions/upload-pages-artifact@v3
+      - name: Upload GitHub Pages artifact
+        uses: actions/upload-pages-artifact@v3
         with:
           path: public
 
-      - uses: actions/deploy-pages@v4
-
-      - name: Report collection result
-        run: |
-          python - <<'PY'
-          import json
-          import os
-          from pathlib import Path
-
-          data = json.loads(
-              Path("data.json").read_text(
-                  encoding="utf-8"
-              )
-          )
-
-          status = data.get("status", {})
-          coverage = data.get("rsi_coverage", {})
-
-          lines = [
-              "## Global Market Dashboard V2.0",
-              "",
-              f"Updated: {data.get('updated_at')}",
-              f"RSI target: {coverage.get('total', 0)}",
-              f"RSI valid: {coverage.get('success', 0)}",
-              f"RSI failed: {coverage.get('failed', 0)}",
-              "",
-          ]
-
-          for key, value in status.items():
-              lines.append(f"- {key}: {value}")
-
-          report = "\n".join(lines)
-
-          print(report)
-
-          path = os.getenv("GITHUB_STEP_SUMMARY")
-
-          if path:
-              with open(
-                  path, "a", encoding="utf-8"
-              ) as f:
-                  f.write(report + "\n")
-
-          if status.get("전체 수집") == "유효 데이터 없음":
-              print(
-                  "::error::No valid market data collected"
-              )
-              raise SystemExit(1)
-          PY
+      - name: Deploy GitHub Pages
+        id: deployment
+        uses: actions/deploy-pages@v4
