@@ -1,1454 +1,696 @@
+"""Global Market Dashboard data update (Python 3.11+).
 
-import os
+Data are end-of-day snapshots, not real-time quotes. Public website use may
+require separate rights from upstream data providers; check their terms.
+"""
+from __future__ import annotations
+
 import json
 import math
+import os
+import re
+import sys
 import time
-from pathlib import Path
 from datetime import datetime, timezone
 from io import StringIO
+from pathlib import Path
+from zoneinfo import ZoneInfo
 
+import exchange_calendars as xcals
 import pandas as pd
 import requests
-import yfinance as yf
-import exchange_calendars as xcals
 
-OUTPUT = Path("data.json")
+OUTPUT = Path('data.json')
 NOW = datetime.now(timezone.utc)
-
-ALLOW_YAHOO = os.getenv("ALLOW_YAHOO", "") == "true"
-ALLOW_FRED = os.getenv("ALLOW_FRED", "") == "true"
-ALLOW_MEMBERS = os.getenv("ALLOW_MEMBERS", "") == "true"
-ALLOW_KR_MEMBERS = os.getenv("ALLOW_KR_MEMBERS", "") == "true"
-ALLOW_CNN = os.getenv("ALLOW_CNN", "") == "true"
-
+USER_AGENT = 'GlobalMarketDashboard/3.0 (personal educational market research)'
+INDEX_COUNTRY = {'S&P 500': 'US', 'NASDAQ 100': 'US', 'KOSPI 200': 'KR', 'KOSDAQ 150': 'KR'}
+INDEX_EXPECTED = {'S&P 500': (450, 550), 'NASDAQ 100': (90, 120),
+                  'KOSPI 200': (195, 205), 'KOSDAQ 150': (145, 155)}
+US_URLS = {
+    'S&P 500': [
+        'https://en.wikipedia.org/wiki/List_of_S%26P_500_companies',
+        'https://raw.githubusercontent.com/datasets/s-and-p-500-companies/main/data/constituents.csv',
+    ],
+    'NASDAQ 100': [
+        'https://en.wikipedia.org/wiki/List_of_NASDAQ-100_companies',
+        'https://raw.githubusercontent.com/Gary-Strauss/NASDAQ100_Constituents/master/data/nasdaq100_constituents.csv',
+    ],
+}
 MARKETS = {
-    "KOSPI": "^KS11",
-    "KOSDAQ": "^KQ11",
-    "NASDAQ Composite": "^IXIC",
-    "NASDAQ 100": "^NDX",
-    "S&P 500": "^GSPC",
-    "Dow Jones": "^DJI",
-    "Russell 2000": "^RUT",
-    "Nikkei 225": "^N225",
-    "Hang Seng": "^HSI",
-    "EURO STOXX 50": "^STOXX50E",
-    "USD/KRW": "KRW=X",
-    "USD/JPY": "JPY=X",
-    "EUR/USD": "EURUSD=X",
-    "DXY": "DX-Y.NYB",
-    "WTI 선물": "CL=F",
-    "Brent 선물": "BZ=F",
-    "금 선물": "GC=F",
-    "은 선물": "SI=F",
-    "구리 선물": "HG=F",
-    "천연가스 선물": "NG=F",
-    "VIX": "^VIX",
+    'KOSPI': '^KS11', 'KOSDAQ': '^KQ11',
+    'NASDAQ Composite': '^IXIC', 'NASDAQ 100': '^NDX',
+    'S&P 500': '^GSPC', 'Dow Jones': '^DJI',
+    'Russell 2000': '^RUT', 'Nikkei 225': '^N225',
+    'Hang Seng': '^HSI', 'EURO STOXX 50': '^STOXX50E',
+    'USD/KRW': 'KRW=X', 'USD/JPY': 'JPY=X',
+    'EUR/USD': 'EURUSD=X', 'DXY': 'DX-Y.NYB',
+    'WTI 선물': 'CL=F', 'Brent 선물': 'BZ=F',
+    '금 선물': 'GC=F', '은 선물': 'SI=F',
+    '구리 선물': 'HG=F', '천연가스 선물': 'NG=F',
+    'VIX': '^VIX',
 }
-
 US_SECTORS = {
-    "기술": "XLK",
-    "금융": "XLF",
-    "에너지": "XLE",
-    "헬스케어": "XLV",
-    "산업재": "XLI",
-    "경기소비재": "XLY",
-    "필수소비재": "XLP",
-    "유틸리티": "XLU",
-    "소재": "XLB",
-    "부동산": "XLRE",
-    "커뮤니케이션": "XLC",
-    "반도체": "SOXX",
+    '기술': 'XLK', '금융': 'XLF', '에너지': 'XLE',
+    '헬스케어': 'XLV', '산업재': 'XLI', '경기소비재': 'XLY',
+    '필수소비재': 'XLP', '유틸리티': 'XLU', '소재': 'XLB',
+    '부동산': 'XLRE', '커뮤니케이션': 'XLC', '반도체': 'SOXX',
 }
-
 KR_SECTORS = {
-    "반도체": ["005930.KS", "000660.KS"],
-    "2차전지": ["373220.KS", "006400.KS"],
-    "자동차": ["005380.KS", "000270.KS"],
-    "조선": ["329180.KS", "042660.KS"],
-    "방산": ["012450.KS", "047810.KS"],
-    "전력기기": ["267260.KS", "010120.KS"],
-    "원자력": ["034020.KS", "052690.KS"],
-    "바이오": ["207940.KS", "068270.KS"],
-    "화학": ["051910.KS", "011170.KS"],
-    "철강": ["005490.KS", "004020.KS"],
-    "금융": ["105560.KS", "055550.KS"],
-    "건설": ["000720.KS", "047040.KS"],
-    "로봇": ["277810.KQ", "454910.KS"],
-    "AI": ["035420.KS", "035720.KS"],
-    "통신": ["017670.KS", "030200.KS"],
+    '반도체': ['005930.KS', '000660.KS'],
+    '2차전지': ['373220.KS', '006400.KS'],
+    '자동차': ['005380.KS', '000270.KS'],
+    '조선': ['329180.KS', '042660.KS'],
+    '방산': ['012450.KS', '047810.KS'],
+    '전력기기': ['267260.KS', '010120.KS'],
+    '원자력': ['034020.KS', '052690.KS'],
+    '바이오': ['207940.KS', '068270.KS'],
+    '화학': ['051910.KS', '011170.KS'],
+    '철강': ['005490.KS', '004020.KS'],
+    '금융': ['105560.KS', '055550.KS'],
+    '건설': ['000720.KS', '047040.KS'],
+    '로봇': ['277810.KQ', '454910.KS'],
+    'AI': ['035420.KS', '035720.KS'],
+    '통신': ['017670.KS', '030200.KS'],
 }
-
 FRED_SERIES = {
-    "미국 국채 2년": "DGS2",
-    "미국 국채 5년": "DGS5",
-    "미국 국채 10년": "DGS10",
-    "미국 국채 30년": "DGS30",
-    "미국 기준금리 하단": "DFEDTARL",
-    "미국 기준금리 상단": "DFEDTARU",
+    '미국 국채 2년': 'DGS2', '미국 국채 5년': 'DGS5',
+    '미국 국채 10년': 'DGS10', '미국 국채 30년': 'DGS30',
+    '미국 기준금리 하단': 'DFEDTARL', '미국 기준금리 상단': 'DFEDTARU',
 }
 
-INDEX_NAMES = [
-    "S&P 500",
-    "NASDAQ 100",
-    "KOSPI 200",
-    "KOSDAQ 150",
-]
+def enabled(name: str, default=True):
+    return os.getenv(name, 'true' if default else 'false').strip().lower() in {'1', 'true', 'yes', 'on'}
 
-
-def retry(fn, attempts=3):
+def retry(fn, attempts=3, pause=1.5):
     for i in range(attempts):
         try:
             return fn()
         except Exception:
             if i == attempts - 1:
                 raise
-            time.sleep(2 ** i)
+            time.sleep(pause * (2 ** i))
 
+def reason(exc):
+    if isinstance(exc, requests.HTTPError) and exc.response is not None:
+        return f'HTTP {exc.response.status_code}'
+    if isinstance(exc, requests.RequestException):
+        return f'네트워크 오류: {type(exc).__name__}'
+    return f'{type(exc).__name__}: {str(exc)[:170]}'
 
-def error_reason(error):
-    if isinstance(error, requests.HTTPError):
-        code = error.response.status_code
-        if code == 429:
-            return "API 호출 제한"
-        if code in (401, 403):
-            return f"인증 또는 접근 제한 HTTP {code}"
-        return f"HTTP {code}"
-
-    if isinstance(error, requests.RequestException):
-        return "네트워크 오류"
-
-    return type(error).__name__
-
+def finite(v):
+    return isinstance(v, (int, float)) and not isinstance(v, bool) and math.isfinite(v)
 
 def clean(series):
-    s = pd.to_numeric(series, errors="coerce")
-    s = s.replace(
-        [float("inf"), -float("inf")],
-        float("nan"),
-    )
+    s = pd.to_numeric(series, errors='coerce').replace([float('inf'), -float('inf')], float('nan'))
     s = s.dropna().sort_index()
-    return s[~s.index.duplicated(keep="last")]
-
+    return s.loc[~s.index.duplicated(keep='last')]
 
 def wilder_rsi(series, period=14):
-    s = clean(series)
-    result = pd.Series(float("nan"), index=s.index)
-
+    """Wilder's original arithmetic seed, then recursive smoothing."""
+    s = clean(series).astype(float)
+    out = pd.Series(float('nan'), index=s.index)
     if len(s) <= period:
-        return result
-
-    delta = s.diff()
-    gains = delta.clip(lower=0)
-    losses = -delta.clip(upper=0)
-
-    gain = gains.iloc[1:period+1].mean()
-    loss = losses.iloc[1:period+1].mean()
-
-    def value(g, l):
+        return out
+    diffs = s.diff()
+    gains, losses = diffs.clip(lower=0), -diffs.clip(upper=0)
+    gain = gains.iloc[1:period + 1].mean()
+    loss = losses.iloc[1:period + 1].mean()
+    def ratio(g, l):
         if g == 0 and l == 0:
             return 50.0
         if l == 0:
             return 100.0
         if g == 0:
             return 0.0
-        return 100 - 100 / (1 + g/l)
-
-    result.iloc[period] = value(gain, loss)
-
-    for i in range(period+1, len(s)):
-        gain = (
-            gain*(period-1) + gains.iloc[i]
-        ) / period
-
-        loss = (
-            loss*(period-1) + losses.iloc[i]
-        ) / period
-
-        result.iloc[i] = value(gain, loss)
-
-    return result
-
-
-def pct(s, n):
-    if len(s) <= n or s.iloc[-n-1] == 0:
-        return None
-
-    return float(
-        (s.iloc[-1] / s.iloc[-n-1] - 1) * 100
-    )
-
-
-def history(s, n=252, rounded=True):
-    return [
-        {
-            "date": str(pd.Timestamp(d).date()),
-            "value": (
-                round(float(v), 4)
-                if rounded else float(v)
-            ),
-        }
-        for d, v in s.tail(n).items()
-    ]
-
-
-def summary(s, rate=False):
-    s = clean(s)
-
-    if len(s) < 2:
-        raise ValueError("Insufficient observations")
-
-    prev_year = s[
-        s.index.year < s.index[-1].year
-    ]
-
-    return {
-        "value": float(s.iloc[-1]),
-        "change": float(s.iloc[-1]-s.iloc[-2]),
-        "change_pct": None if rate else pct(s, 1),
-        "change_bp": (
-            float((s.iloc[-1]-s.iloc[-2])*100)
-            if rate else None
-        ),
-        "return_5d": None if rate else pct(s, 5),
-        "return_20d": None if rate else pct(s, 20),
-        "ytd": (
-            None
-            if rate or prev_year.empty
-            or prev_year.iloc[-1] == 0
-            else float(
-                (s.iloc[-1]/prev_year.iloc[-1]-1)*100
-            )
-        ),
-        "date": str(s.index[-1].date()),
-        "history": history(s),
-        "rate": rate,
-        "stale": False,
-    }
-
-
-def download_prices(tickers):
-    result = {}
-    tickers = sorted(set(tickers))
-
-    for i in range(0, len(tickers), 40):
-        batch = tickers[i:i+40]
-
-        try:
-            raw = retry(lambda: yf.download(
-                batch,
-                period="2y",
-                interval="1d",
-                auto_adjust=True,
-                group_by="ticker",
-                threads=4,
-                progress=False,
-                timeout=20,
-            ))
-
-            for ticker in batch:
-                try:
-                    if isinstance(
-                        raw.columns, pd.MultiIndex
-                    ):
-                        frame = raw[ticker].copy()
-                    elif len(batch) == 1:
-                        frame = raw.copy()
-                    else:
-                        continue
-
-                    frame = frame.dropna(
-                        subset=["Close"]
-                    )
-                    frame = frame.sort_index()
-                    frame = frame[
-                        ~frame.index.duplicated(
-                            keep="last"
-                        )
-                    ]
-
-                    if len(frame) >= 2:
-                        result[ticker] = frame
-
-                except (KeyError, ValueError):
-                    continue
-
-        except Exception as error:
-            print(
-                "Price batch failed:",
-                error_reason(error),
-            )
-
-        time.sleep(2)
-
-    return result
-
-
-def completed_session(country):
-    cal = xcals.get_calendar(
-        "XKRX" if country == "KR" else "XNYS"
-    )
-
-    local = pd.Timestamp(NOW).tz_convert(
-        "Asia/Seoul" if country == "KR"
-        else "America/New_York"
-    )
-
-    session = cal.date_to_session(
-        pd.Timestamp(local.date()),
-        direction="previous",
-    )
-
-    if pd.Timestamp(NOW) < cal.session_close(session):
-        session = cal.previous_session(session)
-
-    return session.date()
-
-
-def completed_us_session():
-    return completed_session("US")
-
-
-def constituents():
-    urls = {
-        "S&P 500":
-            "https://en.wikipedia.org/wiki/"
-            "List_of_S%26P_500_companies",
-
-        "NASDAQ 100":
-            "https://en.wikipedia.org/wiki/Nasdaq-100",
-    }
-
-    members = {}
-
-    for market, url in urls.items():
-        def request():
-            response = requests.get(
-                url,
-                timeout=30,
-                headers={
-                    "User-Agent":
-                    "PersonalMarketDashboard/2.0"
-                },
-            )
-            response.raise_for_status()
-            return response
-
-        response = retry(request)
-        tables = pd.read_html(
-            StringIO(response.text)
-        )
-
-        found = None
-
-        for table in tables:
-            if isinstance(
-                table.columns, pd.MultiIndex
-            ):
-                continue
-
-            cols = {
-                str(c).strip().lower(): c
-                for c in table.columns
-            }
-
-            symbol = cols.get(
-                "symbol", cols.get("ticker")
-            )
-
-            minimum = (
-                450 if market == "S&P 500" else 90
-            )
-
-            if (
-                symbol is not None
-                and len(table) >= minimum
-            ):
-                found = (table, cols, symbol)
-                break
-
-        if found is None:
-            raise ValueError(
-                f"{market} constituent table missing"
-            )
-
-        table, cols, symbol = found
-
-        for _, row in table.iterrows():
-            ticker = str(
-                row[symbol]
-            ).strip().replace(".", "-")
-
-            if not ticker or ticker == "nan":
-                continue
-
-            name_col = cols.get(
-                "security", cols.get("company")
-            )
-
-            sector_col = cols.get(
-                "gics sector",
-                cols.get(
-                    "sector", cols.get("industry")
-                ),
-            )
-
-            item = members.setdefault(ticker, {
-                "ticker": ticker,
-                "name": (
-                    str(row[name_col])
-                    if name_col else ticker
-                ),
-                "sector": "미분류",
-                "sector_type": "구성 종목 출처 분류",
-                "country": "US",
-                "markets": [],
-            })
-
-            if sector_col and pd.notna(
-                row[sector_col]
-            ):
-                if (
-                    market == "S&P 500"
-                    or item["sector"] == "미분류"
-                ):
-                    item["sector"] = str(
-                        row[sector_col]
-                    )
-
-            if market not in item["markets"]:
-                item["markets"].append(market)
-
-    return members
-
-
-def korean_constituents():
-    from pykrx import stock
-
-    date = completed_session(
-        "KR"
-    ).strftime("%Y%m%d")
-
-    members = {}
-
-    indices = {
-        "KOSPI 200": ("1028", ".KS", 200),
-        "KOSDAQ 150": ("2203", ".KQ", 150),
-    }
-
-    for market, config in indices.items():
-        code, suffix, expected = config
-
-        tickers = retry(
-            lambda: stock.get_index_portfolio_deposit_file(
-                code, date=date
-            )
-        )
-
-        tickers = sorted(set(tickers))
-
-        if len(tickers) != expected:
-            raise ValueError(
-                f"{market}: unexpected member count"
-            )
-
-        for ticker in tickers:
-            symbol = ticker + suffix
-
-            try:
-                name = stock.get_market_ticker_name(
-                    ticker
-                ) or ticker
-            except Exception:
-                name = ticker
-
-            themes = [
-                sector
-                for sector, symbols
-                in KR_SECTORS.items()
-                if symbol in symbols
-            ]
-
-            members[symbol] = {
-                "ticker": symbol,
-                "name": name,
-                "sector": (
-                    themes[0]
-                    if themes else "미분류"
-                ),
-                "sector_type": "자체 테마 표본",
-                "themes": themes,
-                "country": "KR",
-                "markets": [market],
-            }
-
-    return members
-
+        return 100.0 - 100.0 / (1.0 + g / l)
+    out.iloc[period] = ratio(gain, loss)
+    for i in range(period + 1, len(s)):
+        gain = (gain * (period - 1) + gains.iloc[i]) / period
+        loss = (loss * (period - 1) + losses.iloc[i]) / period
+        out.iloc[i] = ratio(gain, loss)
+    return out
 
 def classify(r, prev, low=30, high=70):
+    if not finite(r) or not finite(prev):
+        return []
     signals = []
-
-    if prev > low and r <= low:
-        signals.append("신규 과매도")
-
-    if prev <= low and r > low:
-        signals.append("과매도 탈출")
-
-    if prev < high and r >= high:
-        signals.append("신규 과매수")
-
-    if prev >= high and r < high:
-        signals.append("과매수 탈출")
-
-    if r <= low:
-        if r < prev:
-            signals.append("과매도 심화")
-        elif r > prev:
-            signals.append("과매도 회복 중")
-
-    if r >= high:
-        if r > prev:
-            signals.append("과매수 심화")
-        elif r < prev:
-            signals.append("과매수 완화")
-
+    if prev > low >= r: signals.append('신규 과매도')
+    if prev <= low < r: signals.append('과매도 탈출')
+    if prev < high <= r: signals.append('신규 과매수')
+    if prev >= high > r: signals.append('과매수 탈출')
+    if r <= low and r < prev: signals.append('과매도 심화')
+    if r <= low and r > prev: signals.append('과매도 회복 중')
+    if r >= high and r > prev: signals.append('과매수 심화')
+    if r >= high and r < prev: signals.append('과매수 완화')
     return signals
 
+def pct(s, n):
+    return float((s.iloc[-1] / s.iloc[-1-n] - 1) * 100) if len(s) > n and s.iloc[-1-n] else None
+
+def hist(s, limit=252):
+    return [{'date': str(pd.Timestamp(d).date()), 'value': round(float(v), 5)}
+            for d, v in s.dropna().tail(limit).items()]
+
+def summary(series, rate=False):
+    s = clean(series)
+    if len(s) < 2: raise ValueError('데이터 2개 미만')
+    prev_year = s[s.index.year < s.index[-1].year]
+    return {
+        'value': float(s.iloc[-1]), 'change': float(s.iloc[-1] - s.iloc[-2]),
+        'change_pct': None if rate else pct(s, 1),
+        'change_bp': float((s.iloc[-1] - s.iloc[-2]) * 100) if rate else None,
+        'return_5d': None if rate else pct(s, 5),
+        'return_20d': None if rate else pct(s, 20),
+        'ytd': None if rate or len(prev_year) == 0 or not prev_year.iloc[-1] else
+               float((s.iloc[-1] / prev_year.iloc[-1] - 1) * 100),
+        'date': str(pd.Timestamp(s.index[-1]).date()), 'history': hist(s),
+        'rate': rate, 'stale': False,
+    }
+
+def completed_session(country, now=None):
+    """Last session whose closing bell has already passed (no provisional RSI)."""
+    now = pd.Timestamp(now or datetime.now(timezone.utc)).tz_convert('UTC')
+    tz = ZoneInfo('America/New_York' if country == 'US' else 'Asia/Seoul')
+    cal = xcals.get_calendar('XNYS' if country == 'US' else 'XKRX')
+    day = pd.Timestamp(now.tz_convert(tz).date())
+    session = cal.date_to_session(day, direction='previous')
+    if now < cal.session_close(session):
+        session = cal.previous_session(session)
+    return session.date()
+
+def normal_ticker(v):
+    ticker = re.sub(r'\[.*?\]', '', str(v)).strip().upper().replace('.', '-')
+    return ticker if re.fullmatch(r'[A-Z][A-Z0-9-]{0,12}', ticker) else ''
+
+def get_html(url):
+    def attempt():
+        r = requests.get(url, headers={'User-Agent': USER_AGENT}, timeout=35)
+        r.raise_for_status()
+        return r.text
+    return retry(attempt)
+
+def flatten_columns(frame):
+    frame = frame.copy()
+    frame.columns = [' '.join(map(str, c)) if isinstance(c, tuple) else str(c)
+                     for c in frame.columns]
+    return frame
+
+def choose_column(columns, candidates):
+    for target in candidates:
+        for c in columns:
+            name = re.sub(r'\s+', ' ', str(c)).strip().lower()
+            if name == target.lower() or name.endswith(' ' + target.lower()):
+                return c
+    return None
+
+def us_constituents():
+    """Read two independently maintained universes, with a CSV mirror fallback."""
+    out, counts, evidence = {}, {}, {}
+    for index, urls in US_URLS.items():
+        found = None
+        last_error = None
+        for url in urls:
+            try:
+                content = get_html(url)
+                tables = ([pd.read_csv(StringIO(content))] if url.endswith('.csv')
+                          else pd.read_html(StringIO(content)))
+                for raw in tables:
+                    table = flatten_columns(raw)
+                    sym = choose_column(table.columns, ['Symbol', 'Ticker', 'Ticker symbol'])
+                    nm = choose_column(table.columns, ['Security', 'Company', 'Company Name'])
+                    if sym and nm and len(table) >= INDEX_EXPECTED[index][0]:
+                        found = (table, sym, nm, url)
+                        break
+                if found is not None:
+                    break
+                last_error = ValueError('구성 종목 표 또는 필수 열 없음')
+            except Exception as exc:
+                last_error = exc
+        if found is None:
+            raise ValueError(f'{index} 구성 종목 수집 실패: {reason(last_error)}')
+        table, symbol_col, name_col, url = found
+        sector_col = choose_column(table.columns, ['GICS Sector', 'GICS_Sector', 'ICB Industry', 'Sector'])
+        industry_col = choose_column(table.columns, ['GICS Sub-Industry', 'GICS_Sub_Industry', 'ICB Subsector', 'Industry'])
+        ex_col = choose_column(table.columns, ['Exchange'])
+        source_sector_type = 'GICS' if index == 'S&P 500' else 'ICB/제3자 분류 (GICS와 구분)'
+        distinct = set()
+        for _, record in table.iterrows():
+            ticker = normal_ticker(record[symbol_col])
+            if not ticker: continue
+            distinct.add(ticker)
+            sector = str(record[sector_col]).strip() if sector_col else '미분류'
+            industry = str(record[industry_col]).strip() if industry_col else ''
+            name = str(record[name_col]).strip()
+            exchange = (str(record[ex_col]).strip() if ex_col else
+                        'NASDAQ' if index == 'NASDAQ 100' else '미확인')
+            if ticker not in out:
+                out[ticker] = {
+                    'ticker': ticker, 'name': name, 'market': 'US', 'country': 'US',
+                    'sector': sector, 'industry': industry, 'sector_type': source_sector_type,
+                    'exchange': exchange, 'index_memberships': [], 'markets': [],
+                }
+            row = out[ticker]
+            row['index_memberships'].append(index)
+            row['markets'].append(index)
+            if index == 'S&P 500':
+                row.update(sector=sector, industry=industry, sector_type='GICS', exchange=exchange)
+        counts[index] = len(distinct)
+        low, high = INDEX_EXPECTED[index]
+        if not low <= counts[index] <= high:
+            raise ValueError(f'{index}: 비정상 구성 종목 수 {counts[index]}')
+        evidence[index] = {'source': url, 'retrieved_at': NOW.isoformat(),
+                           'count': counts[index], 'fallback': url != urls[0],
+                           'source_updated_at': None if url != urls[0] else '게시 페이지 기준 (개별 수정일 미확인)'}
+    return out, counts, evidence
+
+def kr_constituents():
+    from pykrx import stock
+    session = completed_session('KR')
+    date = pd.Timestamp(session).strftime('%Y%m%d')
+    codes = {'KOSPI 200': ('1028', '.KS'), 'KOSDAQ 150': ('2203', '.KQ')}
+    out, counts, evidence = {}, {}, {}
+    for index, (code, suffix) in codes.items():
+        values = retry(lambda: stock.get_index_portfolio_deposit_file(code, date=date))
+        tickers = sorted(set(str(x).zfill(6) for x in values))
+        low, high = INDEX_EXPECTED[index]
+        if not low <= len(tickers) <= high:
+            raise ValueError(f'{index}: 비정상 구성 종목 수 {len(tickers)}')
+        counts[index] = len(tickers)
+        evidence[index] = {'source': f'pykrx/KRX {code}', 'retrieved_at': NOW.isoformat(),
+                           'count': len(tickers), 'source_session': str(session)}
+        for key in tickers:
+            ticker = key + suffix
+            try: name = stock.get_market_ticker_name(key) or key
+            except Exception: name = key
+            themes = [label for label, group in KR_SECTORS.items() if ticker in group]
+            if ticker not in out:
+                out[ticker] = {'ticker': ticker, 'name': name, 'market': 'KR', 'country': 'KR',
+                               'sector': themes[0] if themes else '미분류',
+                               'industry': '', 'sector_type': '자체 테마 표본', 'themes': themes,
+                               'exchange': 'KOSPI' if suffix == '.KS' else 'KOSDAQ',
+                               'index_memberships': [], 'markets': []}
+            out[ticker]['index_memberships'].append(index)
+            out[ticker]['markets'].append(index)
+    return out, counts, evidence
+
+def download_prices(tickers, batch_size=25):
+    """Download in limited batches; retain per-symbol failures, not fake zeroes."""
+    import yfinance as yf
+    out, errors = {}, {}
+    unique = sorted(set(tickers))
+    for start in range(0, len(unique), batch_size):
+        batch = unique[start:start + batch_size]
+        try:
+            raw = retry(lambda: yf.download(batch, period='2y', interval='1d',
+                       auto_adjust=True, actions=False, group_by='ticker',
+                       threads=3, progress=False, timeout=25), attempts=2)
+            if raw is None or raw.empty:
+                raise ValueError('빈 가격 응답')
+            for ticker in batch:
+                try:
+                    if isinstance(raw.columns, pd.MultiIndex):
+                        if ticker in raw.columns.get_level_values(0):
+                            frame = raw[ticker].copy()
+                        elif ticker in raw.columns.get_level_values(1):
+                            frame = raw.xs(ticker, axis=1, level=1).copy()
+                        else:
+                            raise KeyError('Ticker column missing')
+                    else:
+                        if len(batch) != 1: raise ValueError('복수 종목 데이터 구분 실패')
+                        frame = raw.copy()
+                    if 'Close' not in frame:
+                        raise KeyError('Close missing')
+                    if clean(frame['Close']).empty: raise ValueError('종가 없음')
+                    if getattr(frame.index, 'tz', None) is not None:
+                        frame.index = frame.index.tz_localize(None)
+                    out[ticker] = frame
+                except Exception as exc:
+                    errors[ticker] = reason(exc)
+        except Exception as exc:
+            for ticker in batch: errors[ticker] = reason(exc)
+        if start + batch_size < len(unique):
+            time.sleep(0.3)
+    return out, errors
 
 def analyze_stock(meta, frame, session):
-    frame = frame[
-        frame.index.date <= session
-    ].copy()
-
-    close = clean(frame["Close"])
-    close = close[close > 0]
-
-    if len(close) < 30:
-        raise ValueError("RSI 데이터 부족")
-
+    frame = frame.copy()
+    frame.index = pd.DatetimeIndex(frame.index)
+    if frame.index.tz is not None: frame.index = frame.index.tz_localize(None)
+    frame = frame[frame.index.date <= session]
+    close = clean(frame['Close']); close = close[close > 0]
+    if len(close) < 30: raise ValueError('RSI 계산에 필요한 가격 데이터 부족')
+    # EOD calendar: allow last price before target session only when explicitly stale.
     if close.index[-1].date() != session:
-        raise ValueError(
-            "최신 거래일 누락 또는 거래정지 가능"
-        )
-
+        raise ValueError(f'확정 거래일 {session} 종가 누락 (마지막 {close.index[-1].date()})')
     frame = frame.reindex(close.index)
-
-    if "Volume" in frame:
-        last_volume = frame["Volume"].iloc[-1]
-
-        if pd.notna(last_volume) and last_volume == 0:
-            raise ValueError(
-                "거래량 0 / 거래정지 가능"
-            )
-
+    if 'Volume' in frame and pd.notna(frame['Volume'].iloc[-1]) and frame['Volume'].iloc[-1] == 0:
+        raise ValueError('거래량 0 / 거래 정지 가능성')
     r = wilder_rsi(close).dropna()
-
-    current = float(r.iloc[-1])
-    previous = float(r.iloc[-2])
-
-    result = {
-        **meta,
-        **summary(close),
-        "rsi": current,
-        "previous_rsi": previous,
-        "rsi_change": current-previous,
-        "rsi_change_5d": (
-            float(r.iloc[-1]-r.iloc[-6])
-            if len(r) >= 6 else None
-        ),
-        "rsi_change_20d": (
-            float(r.iloc[-1]-r.iloc[-21])
-            if len(r) >= 21 else None
-        ),
-        "signals": classify(current, previous),
-        "rsi_history": history(
-            r, 252, rounded=False
-        ),
-        "source": "Yahoo Finance",
-        "stale": False,
-        "observations": len(close),
-        "quality": (
-            "확정 일봉 / 수정주가"
-            if len(close) >= 250
-            else "250거래일 미만 / 초기값 영향 가능"
-        ),
-        "last_success_at": NOW.isoformat(),
-    }
-
-    streak = 0
-
-    for value in reversed(r.tolist()):
-        if (
-            current <= 30 and value <= 30
-        ) or (
-            current >= 70 and value >= 70
-        ):
-            streak += 1
-        else:
-            break
-
-    result["streak"] = streak
-
-    for period in [20, 60, 200]:
-        average = (
-            float(close.tail(period).mean())
-            if len(close) >= period else None
-        )
-
-        result[f"ma{period}"] = average
-
-        result[f"ma{period}_gap"] = (
-            float(
-                (close.iloc[-1]/average-1)*100
-            )
-            if average and average > 0
-            else None
-        )
-
-    for column, key, method in [
-        ("High", "high52_gap", "max"),
-        ("Low", "low52_gap", "min"),
-    ]:
-        result[key] = None
-
-        if column not in frame:
-            continue
-
-        cutoff = (
-            close.index[-1]
-            - pd.Timedelta(weeks=52)
-        )
-
-        values = pd.to_numeric(
-            frame.loc[
-                frame.index > cutoff, column
-            ],
-            errors="coerce",
-        )
-
-        if (
-            close.index[0] <= cutoff
-            and len(values)
-            and values.notna().all()
-        ):
-            base = float(
-                getattr(values, method)()
-            )
-
-            if base > 0:
-                result[key] = float(
-                    (close.iloc[-1]/base-1)*100
-                )
-
-    result["volume"] = None
-    result["volume_ratio"] = None
-
-    if "Volume" in frame:
-        volume = pd.to_numeric(
-            frame["Volume"],
-            errors="coerce",
-        ).tail(21)
-
-        if len(volume) and pd.notna(
-            volume.iloc[-1]
-        ):
-            result["volume"] = float(
-                volume.iloc[-1]
-            )
-
-        if (
-            len(volume) == 21
-            and volume.notna().all()
-            and (volume >= 0).all()
-        ):
-            average = float(
-                volume.iloc[:-1].mean()
-            )
-
-            if average > 0:
-                result["volume_ratio"] = float(
-                    volume.iloc[-1]/average
-                )
-
-    return result
-
-
-def fred(series):
-    def request():
-        response = requests.get(
-            "https://fred.stlouisfed.org/"
-            "graph/fredgraph.csv",
-            params={"id": series},
-            timeout=30,
-        )
-        response.raise_for_status()
-        return response
-
-    response = retry(request)
-
-    frame = pd.read_csv(
-        StringIO(response.text)
-    )
-
-    dates = pd.to_datetime(frame.iloc[:, 0])
-
-    return clean(pd.Series(
-        frame.iloc[:, 1].values,
-        index=dates,
-    ))
-
-
-def collect_cnn(previous=None):
-    result = {
-        "value": None,
-        "source": "CNN Fear & Greed Index",
-        "status": "재배포 권한 확인 대기",
-        "history": [],
-        "stale": False,
-    }
-
-    if not ALLOW_CNN:
-        return result
-
-    try:
-        def request():
-            response = requests.get(
-                "https://production.dataviz.cnn.io/"
-                "index/fearandgreed/graphdata",
-                headers={
-                    "User-Agent":
-                        "PersonalMarketDashboard/2.0",
-                    "Accept": "application/json",
-                },
-                timeout=30,
-            )
-            response.raise_for_status()
-            return response
-
-        payload = retry(request).json()
-        current = payload["fear_and_greed"]
-
-        score = float(current["score"])
-
-        if (
-            not math.isfinite(score)
-            or not 0 <= score <= 100
-        ):
-            raise ValueError("Invalid CNN score")
-
-        result.update({
-            "value": score,
-            "rating": current.get("rating"),
-            "date": current.get("timestamp"),
-            "status": "정상",
-            "last_success_at": NOW.isoformat(),
-        })
-
-        for key in [
-            "previous_close",
-            "previous_1_week",
-            "previous_1_month",
-            "previous_1_year",
-        ]:
-            try:
-                value = float(current[key])
-
-                result[key] = (
-                    value if 0 <= value <= 100
-                    else None
-                )
-
-            except (
-                KeyError, ValueError, TypeError
-            ):
-                result[key] = None
-
-        points = {}
-
-        for row in payload.get(
-            "fear_and_greed_historical", {}
-        ).get("data", []):
-            try:
-                value = float(row["y"])
-
-                if not 0 <= value <= 100:
-                    continue
-
-                date = datetime.fromtimestamp(
-                    float(row["x"])/1000,
-                    tz=timezone.utc,
-                ).date().isoformat()
-
-                points[date] = value
-
-            except (
-                KeyError, TypeError, ValueError,
-                OverflowError, OSError
-            ):
-                continue
-
-        result["history"] = [
-            {"date": d, "value": points[d]}
-            for d in sorted(points)[-365:]
-        ]
-
-        return result
-
-    except Exception as error:
-        reason = error_reason(error)
-
-        if (
-            previous
-            and previous.get("value") is not None
-        ):
-            return {
-                **previous,
-                "status": reason + " / 이전 값 유지",
-                "stale": True,
-            }
-
-        result["status"] = reason
-        return result
-
-
-def mark_stale(group, name, reason):
-    if name in group:
-        group[name]["stale"] = True
-        group[name]["quality"] = (
-            reason + " / 이전 값 유지"
-        )
-
-
-def collect_macro(data):
-    status = data["status"]
-
-    if not ALLOW_FRED:
-        data["macro"] = {}
-        status["FRED"] = "재배포 권한 확인 대기"
-        return
-
-    success = 0
-
-    for name, series in FRED_SERIES.items():
-        try:
-            data["macro"][name] = {
-                **summary(
-                    fred(series), rate=True
-                ),
-                "source": "FRED / " + series,
-            }
-
-            status[name] = "정상"
-            success += 1
-
-        except Exception as error:
-            reason = error_reason(error)
-            mark_stale(data["macro"], name, reason)
-            status[name] = reason
-
-    status["FRED"] = (
-        f"{success}/{len(FRED_SERIES)} 수집 성공"
-    )
-
-
-def collect_market(data):
-    status = data["status"]
-
-    if not ALLOW_YAHOO:
-        for key in [
-            "market", "sectors_us", "sectors_kr"
-        ]:
-            data[key] = {}
-
-        status["Yahoo Finance"] = (
-            "재배포 권한 확인 대기"
-        )
-        return
-
-    tickers = (
-        list(MARKETS.values())
-        + list(US_SECTORS.values())
-        + [
-            t
-            for group in KR_SECTORS.values()
-            for t in group
-        ]
-    )
-
-    prices = download_prices(tickers)
-    success = 0
-
-    for group, mapping in [
-        ("market", MARKETS),
-        ("sectors_us", US_SECTORS),
-    ]:
-        for name, ticker in mapping.items():
-            try:
-                data[group][name] = {
-                    **summary(
-                        prices[ticker]["Close"]
-                    ),
-                    "source": "Yahoo Finance",
-                    "ticker": ticker,
-                    "quality":
-                        "일봉 / 장중 미확정 가능",
-                }
-
-                status[name] = "정상"
-                success += 1
-
-            except Exception as error:
-                reason = error_reason(error)
-
-                mark_stale(
-                    data[group], name, reason
-                )
-
-                status[name] = reason
-
-    for name, symbols in KR_SECTORS.items():
-        rows = []
-
-        for ticker in symbols:
-            try:
-                row = summary(
-                    prices[ticker]["Close"]
-                )
-                rows.append({
-                    "ticker": ticker,
-                    **row,
-                })
-            except Exception:
-                continue
-
-        dates = {
-            row["date"] for row in rows
-        }
-
-        if (
-            len(rows) == len(symbols)
-            and len(dates) == 1
-        ):
-            returns = [
-                row["change_pct"]
-                for row in rows
-            ]
-
-            average = sum(returns)/len(returns)
-
-            data["sectors_kr"][name] = {
-                "value": average,
-                "change_pct": average,
-                "members": rows,
-                "coverage":
-                    f"{len(rows)}/{len(symbols)}",
-                "date": rows[0]["date"],
-                "source": "자체 테마 표본 / 동일가중",
-                "unit": "%",
-                "stale": False,
-            }
-
-        else:
-            mark_stale(
-                data["sectors_kr"],
-                name,
-                "표본 일부 누락 또는 기준일 불일치",
-            )
-
-    total = len(MARKETS)+len(US_SECTORS)
-
-    status["Yahoo Finance"] = (
-        f"경제지표 {success}/{total} 수집 성공"
-    )
-
-
-def refresh_universe(data, country, loader):
-    cache = data.setdefault("universe", {})
-    timestamps = data.setdefault(
-        "universe_updated_at", {}
-    )
-
-    previous = {
-        ticker: item
-        for ticker, item in cache.items()
-        if item.get("country") == country
-    }
-
-    try:
-        age = (
-            NOW
-            - datetime.fromisoformat(
-                timestamps[country]
-            )
-        ).total_seconds()/86400
-    except (KeyError, ValueError, TypeError):
-        age = 999
-
-    if previous and age < 7:
-        return previous, True
-
-    try:
-        fresh = loader()
-
-        if not fresh:
-            raise ValueError("Empty universe")
-
-        timestamps[country] = NOW.isoformat()
-
-        return fresh, True
-
-    except Exception as error:
-        data["status"][
-            f"{country} 구성 종목"
-        ] = (
-            error_reason(error)
-            + " / 이전 목록 사용"
-        )
-
-        return previous, False
-
+    if len(r) < 2: raise ValueError('RSI 과거값 부족')
+    value, previous = float(r.iloc[-1]), float(r.iloc[-2])
+    row = dict(meta)
+    row.update(value=float(close.iloc[-1]), previous_close=float(close.iloc[-2]),
+               change_pct=pct(close, 1), return_5d=pct(close, 5),
+               return_20d=pct(close, 20), rsi=value, previous_rsi=previous,
+               rsi_change=value-previous, signals=classify(value, previous),
+               date=str(session), history=hist(close, 252), rsi_history=hist(r, 90),
+               observations=len(close), price_basis='Yahoo auto_adjust=True / 일봉 조정종가',
+               quality='마지막 확정 거래일 기준', source='Yahoo Finance (yfinance)',
+               updated_at=NOW.isoformat(), stale=False, error=None)
+    for days in (20, 60, 200):
+        mean = float(close.tail(days).mean()) if len(close) >= days else None
+        row[f'ma{days}'] = mean
+        row[f'ma{days}_gap'] = (value := (float(close.iloc[-1]) / mean - 1) * 100) if mean and mean > 0 else None
+    for field, key, operation in [('High', 'high52_gap', 'max'), ('Low', 'low52_gap', 'min')]:
+        row[key] = None
+        if field in frame and len(close) >= 252:
+            values = pd.to_numeric(frame[field].tail(252), errors='coerce').dropna()
+            if len(values) >= 240:
+                x = float(getattr(values, operation)())
+                if x > 0: row[key] = (float(close.iloc[-1]) / x - 1) * 100
+    row['volume'] = None
+    row['volume_ratio'] = None
+    if 'Volume' in frame:
+        vol = pd.to_numeric(frame['Volume'], errors='coerce').tail(21)
+        if len(vol) and pd.notna(vol.iloc[-1]): row['volume'] = float(vol.iloc[-1])
+        if len(vol) == 21 and vol.notna().all() and (vol >= 0).all():
+            mean = float(vol.iloc[:-1].mean())
+            if mean > 0: row['volume_ratio'] = float(vol.iloc[-1]) / mean
+    return row
 
 def valid_rsi(row):
-    value = row.get("rsi")
-
-    return (
-        isinstance(value, (int, float))
-        and math.isfinite(value)
-        and 0 <= value <= 100
-        and not row.get("stale", False)
-    )
-
+    return bool(row) and not row.get('stale', False) and finite(row.get('rsi')) and 0 <= row['rsi'] <= 100
 
 def rsi_statistics(rows):
-    valid = [
-        row for row in rows
-        if valid_rsi(row)
-    ]
-
-    values = [
-        row["rsi"] for row in valid
-    ]
-
+    valid = [x for x in rows if valid_rsi(x)]
+    values = [x['rsi'] for x in valid]
     n = len(values)
+    def pct_of(v): return v / n * 100 if n else None
+    def mean(k):
+        arr = [x.get(k) for x in valid if finite(x.get(k))]
+        return sum(arr) / len(arr) if arr else None
+    low = sum(x <= 30 for x in values); high = sum(x >= 70 for x in values)
+    return {'total': len(rows), 'valid': n, 'failed': len(rows)-n,
+            'coverage': n / len(rows) * 100 if rows else None,
+            'oversold': low, 'overbought': high,
+            'oversold_pct': pct_of(low), 'overbought_pct': pct_of(high),
+            'extreme_oversold': sum(x <= 20 for x in values),
+            'extreme_overbought': sum(x >= 80 for x in values),
+            'extreme_oversold_pct': pct_of(sum(x <= 20 for x in values)),
+            'extreme_overbought_pct': pct_of(sum(x >= 80 for x in values)),
+            'neutral': sum(30 < x < 70 for x in values),
+            'average_rsi': mean('rsi'), 'median_rsi': float(pd.Series(values).median()) if n else None,
+            'average_change': mean('change_pct'), 'average_return_20d': mean('return_20d')}
 
-    def share(count):
-        return count/n*100 if n else None
+def retain_stale(previous, failure):
+    """Old values are visible as stale but excluded from current statistics."""
+    return {**previous, 'stale': True, 'error': str(failure)[:250]}
 
-    def mean_field(key):
-        nums = [
-            row[key]
-            for row in valid
-            if isinstance(
-                row.get(key), (int, float)
-            )
-            and math.isfinite(row[key])
-        ]
-
-        return (
-            sum(nums)/len(nums)
-            if nums else None
-        )
-
-    low = sum(v <= 30 for v in values)
-    high = sum(v >= 70 for v in values)
-
-    return {
-        "total": len(rows),
-        "valid": n,
-        "coverage": (
-            n/len(rows)*100 if rows else None
-        ),
-        "oversold": low,
-        "overbought": high,
-        "oversold_pct": share(low),
-        "overbought_pct": share(high),
-        "extreme_oversold_pct": share(
-            sum(v <= 20 for v in values)
-        ),
-        "extreme_overbought_pct": share(
-            sum(v >= 80 for v in values)
-        ),
-        "average_rsi": (
-            sum(values)/n if n else None
-        ),
-        "median_rsi": (
-            float(pd.Series(values).median())
-            if n else None
-        ),
-        "average_change": mean_field(
-            "change_pct"
-        ),
-        "average_return_20d": mean_field(
-            "return_20d"
-        ),
-    }
-
+def country_universe(data, country):
+    old = {t: dict(meta) for t, meta in data.get('universe', {}).items()
+           if meta.get('market', meta.get('country')) == country}
+    ts = data.setdefault('universe_updated_at', {})
+    evidence = data.setdefault('universe_sources', {})
+    source_info = {k: v for k, v in evidence.items() if INDEX_COUNTRY.get(k) == country}
+    newest = None
+    try: newest = datetime.fromisoformat(ts[country].replace('Z', '+00:00'))
+    except (KeyError, ValueError, TypeError): pass
+    if old and newest and (NOW - newest).total_seconds() < 6 * 86400:
+        is_primary = bool(source_info) and all(not v.get('fallback') for v in source_info.values())
+        return old, is_primary, '기존 목록 캐시 사용 (6일 이내)' + (' / 예비 출처 사용' if not is_primary else ''), source_info
+    try:
+        result, counts, sources = us_constituents() if country == 'US' else kr_constituents()
+        if not result: raise ValueError('구성 종목 빈 목록')
+        ts[country] = NOW.isoformat()
+        evidence.update(sources)
+        primary = all(not v.get('fallback') for v in sources.values())
+        return result, primary, ('신규 목록 수집 성공' if primary else
+                                 '예비 출처 목록 사용 / 구성 종목 최신성 별도 확인 필요'), sources
+    except Exception as exc:
+        return old, False, f'구성 종목 수집 실패: {reason(exc)} / 이전 목록 {len(old)}개 사용', source_info
 
 def collect_rsi(data):
-    status = data["status"]
-
-    if not ALLOW_YAHOO or not ALLOW_MEMBERS:
-        for key in [
-            "stocks", "universe",
-            "universe_updated_at",
-            "rsi_summary", "rsi_history",
-            "sector_rsi", "rsi_coverage",
-        ]:
-            data[key] = {}
-
-        status["RSI"] = (
-            "재배포 권한 확인 대기"
-        )
-        return
-
-    old = data.get("stocks", {})
-    members = {}
-    stocks = {}
-    country_status = {}
+    result = dict(data.get('stocks') or {})
+    universe = {}
+    summary_by_country = {}
     sessions = {}
-
-    loaders = [
-        ("US", constituents),
-    ]
-
-    if ALLOW_KR_MEMBERS:
-        loaders.append(
-            ("KR", korean_constituents)
-        )
-    else:
-        status["KR 구성 종목"] = (
-            "재배포 권한 확인 대기"
-        )
-
-    for country, loader in loaders:
-        selected, refresh_ok = refresh_universe(
-            data, country, loader
-        )
-
-        members.update(selected)
-
+    statuses = data['status']
+    summaries = {}
+    sector_summary = {}
+    old_history = data.get('rsi_history', {}) or {}
+    history = dict(old_history)
+    flags = {'US': enabled('ALLOW_MEMBERS'), 'KR': enabled('ALLOW_KR_MEMBERS')}
+    # Country permission/setting never suppresses the other country's attempt.
+    for country in ('US', 'KR'):
+        if not enabled('ALLOW_YAHOO') or not flags[country]:
+            summary_by_country[country] = {'total': 0, 'success': 0, 'failed': 0,
+                'state': 'disabled', 'reason': '필수 수집 옵션 비활성', 'date': None}
+            statuses[country + ' RSI'] = '수집 비활성'; continue
+        selected, refreshed, note, source_info = country_universe(data, country)
+        statuses[country + ' 구성 종목'] = note
+        universe.update(selected)
+        if not selected:
+            summary_by_country[country] = {'total': 0, 'success': 0, 'failed': 0,
+                'state': 'failed', 'reason': note, 'date': None, 'universe_ok': False,
+                'universe_source': source_info}
+            statuses[country + ' RSI'] = '구성 종목 0개 / 분석 불가'; continue
         try:
             session = completed_session(country)
             sessions[country] = str(session)
-
-        except Exception as error:
-            for ticker, meta in selected.items():
-                stocks[ticker] = {
-                    **old.get(ticker, {}),
-                    **meta,
-                    "stale": True,
-                    "error": error_reason(error),
-                }
-
-            country_status[country] = {
-                "total": len(selected),
-                "success": 0,
-                "failed": len(selected),
-                "universe_ok": refresh_ok,
-            }
-            continue
-
+        except Exception as exc:
+            note = '거래소 달력 오류: ' + reason(exc)
+            for ticker, meta in selected.items(): result[ticker] = retain_stale({**result.get(ticker, {}), **meta}, note)
+            summary_by_country[country] = {'total': len(selected), 'success': 0,
+                'failed': len(selected), 'state': 'failed', 'reason': note,
+                'date': None, 'universe_ok': refreshed, 'universe_source': source_info}
+            statuses[country + ' RSI'] = note; continue
         pending = []
-
         for ticker, meta in selected.items():
-            previous = old.get(ticker, {})
-
-            if (
-                previous.get("date") == str(session)
-                and valid_rsi(previous)
-                and "ma200" in previous
-                and "observations" in previous
-            ):
-                stocks[ticker] = {
-                    **previous,
-                    **meta,
-                }
-
+            prior = result.get(ticker, {})
+            if prior.get('date') == str(session) and valid_rsi(prior):
+                result[ticker] = {**prior, **meta}
             else:
                 pending.append(ticker)
-
-        prices = download_prices(pending)
-
+        prices, errors = download_prices(pending) if pending else ({}, {})
         for ticker in pending:
             meta = selected[ticker]
-
             try:
                 if ticker not in prices:
-                    raise ValueError(
-                        "종목 가격 수집 실패"
-                    )
-
-                stocks[ticker] = analyze_stock(
-                    meta,
-                    prices[ticker],
-                    session,
-                )
-
-            except Exception as error:
-                stocks[ticker] = {
-                    **old.get(ticker, {}),
-                    **meta,
-                    "stale": True,
-                    "error": str(error)
-                        if isinstance(error, ValueError)
-                        else error_reason(error),
-                }
-
-        success = sum(
-            valid_rsi(stocks[ticker])
-            for ticker in selected
-        )
-
-        country_status[country] = {
-            "total": len(selected),
-            "success": success,
-            "failed": len(selected)-success,
-            "date": str(session),
-            "universe_ok": refresh_ok,
+                    raise ValueError(errors.get(ticker, '주가 수집 실패'))
+                result[ticker] = analyze_stock(meta, prices[ticker], session)
+            except Exception as exc:
+                result[ticker] = retain_stale({**result.get(ticker, {}), **meta}, reason(exc))
+        rows = [result[t] for t in selected]
+        valid_count = sum(valid_rsi(row) for row in rows)
+        state = ('failed' if valid_count == 0 else
+                 'ok' if valid_count == len(selected) and refreshed else 'partial')
+        reasons = [x.get('error') for x in rows if x.get('stale') and x.get('error')]
+        summary_by_country[country] = {
+            'total': len(selected), 'success': valid_count, 'failed': len(selected)-valid_count,
+            'state': state, 'date': str(session), 'universe_ok': refreshed,
+            'reason': note if not refreshed else (reasons[0] if reasons else ''),
+            'universe_source': source_info,
+            'index_counts': {key: len([t for t in selected.values() if key in t['index_memberships']])
+                             for key in INDEX_COUNTRY if INDEX_COUNTRY[key] == country},
         }
+        statuses[country + ' RSI'] = f'{valid_count}/{len(selected)} 분석 / {state}'
+    # Every stock shown in current analysis must be a current constituent.
+    result = {ticker: result[ticker] for ticker in universe if ticker in result}
+    data['stocks'] = result
+    data['universe'] = universe
+    all_success = sum(x.get('success', 0) for x in summary_by_country.values())
+    all_total = sum(x.get('total', 0) for x in summary_by_country.values())
+    data['rsi_coverage'] = {
+        'total': all_total, 'success': all_success, 'failed': all_total-all_success,
+        'date': NOW.isoformat(), 'sessions': sessions,
+        'countries': summary_by_country,
+        'state': 'failed' if all_success == 0 else
+                 'ok' if all(x.get('state') == 'ok' for x in summary_by_country.values()) else 'partial',
+    }
+    for index, country in INDEX_COUNTRY.items():
+        members = [row for row in result.values() if index in row.get('index_memberships', [])]
+        stat = rsi_statistics(members)
+        stat['date'] = sessions.get(country)
+        summaries[index] = stat
+        if stat['valid']:
+            point = {'date': str(sessions[country]), 'oversold_pct': stat['oversold_pct'],
+                     'overbought_pct': stat['overbought_pct'], 'average_rsi': stat['average_rsi']}
+            previous = [p for p in history.get(index, []) if p.get('date') != point['date']]
+            history[index] = (previous + [point])[-90:]
+    for country in ('US', 'KR'):
+        groups = {}
+        for row in result.values():
+            if row.get('market') == country:
+                groups.setdefault(row.get('sector') or '미분류', []).append(row)
+        sector_summary[country] = {k: rsi_statistics(v) for k, v in groups.items()}
+    data['rsi_summary'] = summaries
+    data['sector_rsi'] = sector_summary
+    data['rsi_history'] = history
+    statuses['RSI'] = f"{data['rsi_coverage']['state']} / US: {summary_by_country['US']['state']} / KR: {summary_by_country['KR']['state']}"
+    print('RSI by market:', json.dumps({k: {z: v.get(z) for z in ('total', 'success', 'failed', 'state', 'reason')}
+                                        for k, v in summary_by_country.items()}, ensure_ascii=False))
 
-        if not selected:
-            status[f"{country} RSI"] = (
-                "구성 종목 수집 실패"
-            )
+def stale_copy(old, message):
+    return {**old, 'stale': True, 'error': message} if isinstance(old, dict) else {'stale': True, 'error': message}
+
+def collect_market(data):
+    if not enabled('ALLOW_YAHOO'):
+        data['status']['Yahoo Finance'] = '옵션 비활성'; return
+    selected = set(MARKETS.values()) | set(US_SECTORS.values())
+    for group in KR_SECTORS.values(): selected.update(group)
+    prices, errors = download_prices(selected)
+    total, success = len(MARKETS)+len(US_SECTORS), 0
+    for dest, mapping in (('market', MARKETS), ('sectors_us', US_SECTORS)):
+        for label, ticker in mapping.items():
+            try:
+                item = summary(prices[ticker]['Close'])
+                item.update(source='Yahoo Finance', ticker=ticker,
+                            quality='일봉 / 최신 확정시세 여부 개별 확인')
+                data[dest][label] = item
+                success += 1
+            except Exception as exc:
+                data[dest][label] = stale_copy(data[dest].get(label), errors.get(ticker, reason(exc)))
+    for label, sample in KR_SECTORS.items():
+        rows = []
+        for ticker in sample:
+            try: rows.append({'ticker': ticker, **summary(prices[ticker]['Close'])})
+            except Exception: pass
+        if len(rows) == len(sample) and len({row['date'] for row in rows}) == 1:
+            average = sum(row['change_pct'] for row in rows)/len(rows)
+            data['sectors_kr'][label] = {
+                'value': average, 'change_pct': average, 'members': rows,
+                'coverage': f'{len(rows)}/{len(sample)}', 'date': rows[0]['date'],
+                'source': '자체 테마 표본 / 동일가중', 'unit': '%', 'stale': False,
+            }
         else:
-            status[f"{country} RSI"] = (
-                f"{success}/{len(selected)} 정상"
-            )
+            data['sectors_kr'][label] = stale_copy(data['sectors_kr'].get(label), '표본 일부 누락 또는 기준일 불일치')
+    data['status']['Yahoo Finance'] = f'경제지표 {success}/{total} 정상'
 
-    data["universe"] = members
-    data["stocks"] = stocks
+def collect_macro(data):
+    if not enabled('ALLOW_FRED', default=False):
+        data['status']['FRED'] = '비활성 (저작권/이용 약관 확인 후 ALLOW_FRED=true)'; return
+    success = 0
+    for name, code in FRED_SERIES.items():
+        try:
+            def request():
+                response = requests.get('https://fred.stlouisfed.org/graph/fredgraph.csv',
+                                        params={'id': code}, timeout=25,
+                                        headers={'User-Agent': USER_AGENT})
+                response.raise_for_status(); return response.text
+            df = pd.read_csv(StringIO(retry(request)))
+            series = clean(pd.Series(df.iloc[:, 1].values, index=pd.to_datetime(df.iloc[:, 0])))
+            data['macro'][name] = {**summary(series, rate=True), 'source': 'FRED/' + code}
+            success += 1
+        except Exception as exc:
+            data['macro'][name] = stale_copy(data['macro'].get(name), reason(exc))
+    data['status']['FRED'] = f'{success}/{len(FRED_SERIES)} 정상'
 
-    if not ALLOW_KR_MEMBERS:
-        data.get(
-            "universe_updated_at", {}
-        ).pop("KR", None)
-
-    success = sum(
-        valid_rsi(row)
-        for row in stocks.values()
-    )
-
-    data["rsi_coverage"] = {
-        "total": len(members),
-        "success": success,
-        "failed": len(members)-success,
-        "date": NOW.isoformat(),
-        "sessions": sessions,
-        "countries": country_status,
-    }
-
-    status["RSI"] = (
-        "전체 수집 실패"
-        if success == 0
-        else "정상"
-        if (
-            success == len(members)
-            and all(
-                x["universe_ok"]
-                and x["total"] > 0
-                for x in country_status.values()
-            )
-        )
-        else "일부 수집 실패"
-    )
-
-    summaries = {}
-    sectors = {}
-    past = data.get("rsi_history", {})
-
-    for market in INDEX_NAMES:
-        rows = [
-            row for row in stocks.values()
-            if market in row.get("markets", [])
-        ]
-
-        country = (
-            "KR" if market.startswith("KOS")
-            else "US"
-        )
-
-        if country == "KR" and not ALLOW_KR_MEMBERS:
-            past.pop(market, None)
-            continue
-
-        stats = rsi_statistics(rows)
-
-        stats["date"] = sessions.get(country)
-
-        summaries[market] = stats
-
-        if (
-            stats["valid"] > 0
-            and stats["date"]
-            and country_status.get(
-                country, {}
-            ).get("universe_ok")
-        ):
-            points = {
-                p["date"]: p
-                for p in past.get(market, [])
-            }
-
-            points[stats["date"]] = {
-                "date": stats["date"],
-                "oversold_pct":
-                    stats["oversold_pct"],
-                "overbought_pct":
-                    stats["overbought_pct"],
-                "valid": stats["valid"],
-                "total": stats["total"],
-            }
-
-            past[market] = [
-                points[d]
-                for d in sorted(points)[-252:]
-            ]
-
-    for row in stocks.values():
-        key = (
-            row.get("country", "")
-            + " / "
-            + row.get("sector", "미분류")
-        )
-
-        sectors.setdefault(key, []).append(row)
-
-    data["rsi_summary"] = summaries
-
-    data["sector_rsi"] = {
-        key: rsi_statistics(rows)
-        for key, rows in sectors.items()
-    }
-
-    data["rsi_history"] = past
-
+def collect_cnn(previous):
+    if not enabled('ALLOW_CNN'):
+        return stale_copy(previous, 'CNN 데이터 수집 옵션 비활성')
+    url = 'https://production.dataviz.cnn.io/index/fearandgreed/graphdata'
+    try:
+        def request():
+            response = requests.get(url, headers={
+                'User-Agent': 'Mozilla/5.0 (compatible; MarketDashboard/3.0)',
+                'Referer': 'https://www.cnn.com/markets/fear-and-greed',
+                'Accept': 'application/json'}, timeout=30)
+            response.raise_for_status(); return response.json()
+        payload = retry(request, attempts=2)
+        source = payload.get('fear_and_greed', {})
+        score = source.get('score')
+        if not finite(score) or not 0 <= score <= 100:
+            raise ValueError('CNN Fear & Greed 점수 오류')
+        points = payload.get('fear_and_greed_historical', {}).get('data', [])
+        history = []
+        for p in points[-365:]:
+            if not finite(p.get('y')): continue
+            dt = p.get('x')
+            if not finite(dt): continue
+            history.append({'date': datetime.fromtimestamp(dt / 1000, tz=timezone.utc).strftime('%Y-%m-%d'),
+                            'value': float(p['y'])})
+        return {'value': float(score), 'rating': source.get('rating', ''),
+                'previous_close': source.get('previous_close'),
+                'previous_1_week': source.get('previous_1_week'),
+                'previous_1_month': source.get('previous_1_month'),
+                'previous_1_year': source.get('previous_1_year'),
+                'date': str(source.get('timestamp', NOW.isoformat())),
+                'history': history, 'status': 'CNN 데이터 정상', 'source': url, 'stale': False}
+    except Exception as exc:
+        fallback = stale_copy(previous, reason(exc))
+        fallback['status'] = 'CNN 수집 실패 / 마지막 정상 데이터 참고'
+        return fallback
 
 def validate(obj):
     if isinstance(obj, dict):
-        for value in obj.values():
-            validate(value)
-
+        for v in obj.values(): validate(v)
     elif isinstance(obj, list):
-        for value in obj:
-            validate(value)
+        for v in obj: validate(v)
+    elif isinstance(obj, float) and not math.isfinite(obj):
+        raise ValueError('JSON non-finite number')
 
-    elif isinstance(obj, float):
-        if not math.isfinite(obj):
-            raise ValueError(
-                "Non-finite JSON value"
-            )
-
+def self_test():
+    x = pd.Series(range(30))
+    assert wilder_rsi(x).iloc[-1] == 100
+    assert wilder_rsi(pd.Series(range(30, 0, -1))).iloc[-1] == 0
+    assert wilder_rsi(pd.Series([10] * 30)).iloc[-1] == 50
+    seed = [44.34,44.09,44.15,43.61,44.33,44.83,45.10,45.42,45.84,46.08,45.89,46.03,45.61,46.28,46.28]
+    assert abs(wilder_rsi(pd.Series(seed)).iloc[-1] - 70.464135) < 0.001
+    assert '신규 과매수' in classify(70, 69)
+    assert '과매도 탈출' in classify(31, 30)
+    rows = [{'rsi': 20}, {'rsi': 30}, {'rsi': 50}, {'rsi': 70}, {'rsi': 80},
+            {'rsi': 10, 'stale': True}]
+    s = rsi_statistics(rows)
+    assert (s['total'], s['valid'], s['oversold'], s['overbought']) == (6, 5, 2, 2)
+    d = pd.bdate_range('2024-01-01', periods=300)
+    close = pd.Series(range(100, 400), index=d)
+    f = pd.DataFrame({'Close': close, 'High': close + 1,
+                      'Low': close - 1, 'Volume': 1000})
+    row = analyze_stock({'ticker':'TEST','market':'US'}, f, d[-1].date())
+    assert row['rsi'] == 100 and row['ma200'] and row['volume_ratio'] == 1
+    assert normal_ticker('BRK.B') == 'BRK-B'
+    assert normal_ticker('005930.KS') == ''  # KR tickers do not pass US normalizer
+    print('PASS: Wilder RSI, classifications, statistics, stock row, symbol normalization')
 
 def main():
     try:
-        data = json.loads(
-            OUTPUT.read_text(encoding="utf-8")
-        )
-
-        if not isinstance(data, dict):
-            data = {}
-
-    except (FileNotFoundError, ValueError):
+        data = json.loads(OUTPUT.read_text(encoding='utf-8'))
+        if not isinstance(data, dict): data = {}
+    except (ValueError, OSError):
         data = {}
-
-    for key in [
-        "market", "macro",
-        "sectors_us", "sectors_kr",
-        "stocks", "universe",
-        "rsi_summary", "sector_rsi",
-        "rsi_history", "rsi_coverage",
-    ]:
+    for key in ('market','macro','sectors_us','sectors_kr','stocks','universe',
+                'universe_updated_at','universe_sources','rsi_summary','sector_rsi',
+                'rsi_history','rsi_coverage'):
         data.setdefault(key, {})
-
-    data["status"] = {}
-    data["version"] = "2.0"
-    data["updated_at"] = NOW.isoformat()
-
+    data['status'] = {}
+    data['version'] = '3.0'
+    data['updated_at'] = NOW.isoformat()
     collect_macro(data)
-    collect_market(data)
-
-    data["fear_greed"] = collect_cnn(
-        data.get("fear_greed")
-    )
-
-    data["status"]["CNN Fear & Greed"] = (
-        data["fear_greed"]["status"]
-    )
-
-    try:
-        collect_rsi(data)
-
-    except Exception as error:
-        data["status"]["RSI"] = (
-            error_reason(error)
-            + " / 이전 데이터 확인 필요"
-        )
-
-        for row in data.get(
-            "stocks", {}
-        ).values():
-            row["stale"] = True
-
-        data["rsi_summary"] = {}
-        data["sector_rsi"] = {}
-
-        data["rsi_coverage"] = {
-            "total": len(data.get("stocks", {})),
-            "success": 0,
-            "failed": len(data.get("stocks", {})),
-            "date": NOW.isoformat(),
-        }
-
-    data["status"]["ECOS"] = "미연동"
-
-    market_count = sum(
-        not row.get("stale", False)
-        for key in [
-            "market", "macro",
-            "sectors_us", "sectors_kr",
-        ]
-        for row in data[key].values()
-    )
-
-    stock_count = sum(
-        valid_rsi(row)
-        for row in data["stocks"].values()
-    )
-
-    cnn_ok = (
-        data["fear_greed"].get("value")
-        is not None
-        and not data["fear_greed"].get("stale")
-    )
-
-    data["status"]["전체 수집"] = (
-        "유효 데이터 있음 / 공급처별 상태 확인"
-        if market_count or stock_count or cnn_ok
-        else "유효 데이터 없음"
-    )
-
+    try: collect_market(data)
+    except Exception as exc: data['status']['Yahoo Finance'] = '경제지표 수집 오류: ' + reason(exc)
+    data['fear_greed'] = collect_cnn(data.get('fear_greed'))
+    data['status']['CNN Fear & Greed'] = data['fear_greed'].get('status', '')
+    try: collect_rsi(data)
+    except Exception as exc:
+        data['status']['RSI'] = 'RSI 계산 오류: ' + reason(exc)
+        for row in data.get('stocks', {}).values(): row['stale'] = True
+        data['rsi_coverage'] = {'state': 'failed', 'total': 0, 'success': 0, 'failed': 0,
+                                'countries': {country: {'state': 'failed','total': 0,'success': 0,
+                                                       'failed': 0,'reason': reason(exc)}
+                                              for country in ('US', 'KR')}}
+    data['status']['ECOS'] = '미연동'
+    total_market = sum(1 for key in ('market','macro','sectors_us','sectors_kr')
+                       for row in data[key].values() if isinstance(row,dict) and not row.get('stale'))
+    data['status']['전체 수집'] = '유효 데이터 있음 / 시장별 상태 확인' if total_market or data.get('rsi_coverage', {}).get('success') else '유효 데이터 없음'
     validate(data)
+    temporary = OUTPUT.with_suffix('.tmp')
+    temporary.write_text(json.dumps(data, ensure_ascii=False, allow_nan=False,
+                                    separators=(',', ':')), encoding='utf-8')
+    temporary.replace(OUTPUT)
+    print('Market indicators:', total_market, 'RSI coverage:', data['rsi_coverage'].get('state'))
 
-    temp = OUTPUT.with_suffix(".tmp")
-
-    temp.write_text(
-        json.dumps(
-            data,
-            ensure_ascii=False,
-            allow_nan=False,
-            separators=(",", ":"),
-        ),
-        encoding="utf-8",
-    )
-
-    temp.replace(OUTPUT)
-
-    print(
-        "Market observations:", market_count,
-        "Valid RSI stocks:", stock_count,
-        "CNN available:", cnn_ok,
-    )
-
-
-if __name__ == "__main__":
-    main()
+if __name__ == '__main__':
+    if '--self-test' in sys.argv:
+        self_test()
+    else:
+        main()
