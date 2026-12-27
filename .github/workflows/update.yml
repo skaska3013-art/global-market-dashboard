@@ -1,150 +1,110 @@
 name: Global Market Update
-
 on:
   workflow_dispatch:
+    inputs:
+      mode:
+        description: '작업 유형'
+        type: choice
+        required: true
+        default: all
+        options:
+          - all
+          - price
+          - rsi
   schedule:
-    # UTC: keep the existing twice-daily schedule.
-    - cron: '37 22 * * 1-6'
-    - cron: '37 7 * * 1-5'
-
+    - cron: '17 * * * *'
 permissions:
   contents: write
   pages: write
   id-token: write
-
 concurrency:
   group: market-dashboard
   cancel-in-progress: false
-
 jobs:
   update:
+    if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
-    timeout-minutes: 60
+    timeout-minutes: 45
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
     steps:
-      - name: Checkout repository
+      - name: Checkout main
         uses: actions/checkout@v4
         with:
           ref: main
-          persist-credentials: true
-
+      - name: Verify data publication permission
+        env:
+          PUBLIC_DATA_ALLOWED: ${{ vars.PUBLIC_DATA_ALLOWED }}
+        run: |
+          if [ "$PUBLIC_DATA_ALLOWED" != "true" ]; then
+            echo 'Public data redistribution rights must be verified before publication.'
+            exit 1
+          fi
       - name: Setup Python
         uses: actions/setup-python@v5
         with:
           python-version: '3.11'
-          cache: 'pip'
-          cache-dependency-path: '.github/workflows/update.yml'
-
+          cache: pip
+          cache-dependency-path: .github/workflows/update.yml
       - name: Install dependencies
         run: |
-          python -m pip install --upgrade pip
-          python -m pip install 'pandas>=2.2,<3.0' 'requests>=2.31,<3' \
-            'yfinance>=0.2.60,<2' 'lxml>=5,<7' \
-            'exchange-calendars>=4.5,<5' 'pykrx>=1.0.48,<2'
-
-      - name: Validate Python and Wilder RSI
+          python -m pip install 'pandas>=2.2,<3' 'requests>=2.31,<3' 'yfinance>=0.2.60,<2' 'lxml>=5,<7' 'exchange-calendars>=4.5,<5' 'pykrx>=1.0.48,<2'
+      - name: Validate source and calculations
         run: |
           python -m py_compile update.py
           python update.py --self-test
-
-      - name: Validate JavaScript syntax
-        run: |
           python - <<'PY'
-          from pathlib import Path
           import re
-          html=Path('index.html').read_text(encoding='utf-8')
-          blocks=re.findall(r'<script>(.*?)</script>', html, re.S)
-          assert len(blocks)==1, 'Exactly one inline JavaScript block required'
-          Path('dashboard-check.js').write_text(blocks[0], encoding='utf-8')
+          from pathlib import Path
+          s=Path('index.html').read_text()
+          blocks=re.findall(r'<script>(.*?)</script>',s,re.S)
+          assert len(blocks)==1 and 'V3.3' in s
+          Path('/tmp/dashboard-check.js').write_text(blocks[0])
           PY
-          node --check dashboard-check.js
-          rm -f dashboard-check.js
-
-      - name: Restore last published data when branch has no data.json
+          node --check /tmp/dashboard-check.js
+      - name: Restore previous data if missing
         run: |
           if [ ! -s data.json ]; then
-            curl --fail --location --silent --show-error --retry 2 \
-              --max-time 30 \
-              'https://skaska3013-art.github.io/global-market-dashboard/data.json' \
-              --output previous.json || true
-            if [ -s previous.json ]; then
-              python - <<'PY'
-          import json
-          from pathlib import Path
-          try:
-              src=Path('previous.json')
-              value=json.loads(src.read_text(encoding='utf-8'))
-              if not isinstance(value,dict):raise ValueError('Not a JSON object')
-              Path('data.json').write_text(json.dumps(value,ensure_ascii=False),encoding='utf-8')
-              print('Published data restored')
-          except Exception as e:
-              print('Published data unavailable:',e)
-          PY
-            fi
+            curl --fail --location --retry 2 --max-time 40 'https://skaska3013-art.github.io/global-market-dashboard/data.json' -o data.json
           fi
-
-      - name: Collect market, sentiment and country-specific RSI
+          python -m json.tool data.json > /dev/null
+      - name: Collect and validate data
         env:
-          # Explicitly ON. Absent repository variables must not disable US collection.
-          ALLOW_YAHOO: 'true'
-          ALLOW_MEMBERS: 'true'
-          ALLOW_KR_MEMBERS: 'true'
+          MODE: ${{ github.event_name == 'schedule' && 'auto' || inputs.mode || 'all' }}
           ALLOW_CNN: 'true'
-          # FRED may have redistribution limitations; leave OFF unless permitted.
           ALLOW_FRED: ${{ vars.ALLOW_FRED || 'false' }}
         run: |
-          python update.py
-
-      - name: Validate output schema and show collection diagnostics
-        run: |
-          python - <<'PY'
-          import json
-          from pathlib import Path
-          d=json.loads(Path('data.json').read_text(encoding='utf-8'))
-          assert isinstance(d.get('stocks'),dict)
-          assert isinstance(d.get('market'),dict)
-          assert isinstance(d.get('fear_greed'),dict)
-          coverage=d.get('rsi_coverage',{})
-          for m in ('US','KR'):
-              x=coverage.get('countries',{}).get(m)
-              assert isinstance(x,dict), f'Missing {m} collection diagnostics'
-              assert x.get('success',0)+x.get('failed',0)==x.get('total',0)
-              live=[s for s in d['stocks'].values() if s.get('market')==m and
-                    not s.get('stale') and isinstance(s.get('rsi'),(int,float))]
-              assert len(live)==x.get('success',0), f'{m}: success count mismatch'
-              print(f'{m}: {x.get("state")}, valid {x.get("success")}/{x.get("total")}, session {x.get("date")}')
-              for index,count in x.get('index_counts',{}).items():
-                  print(f'  {index}: {count} constituents')
-              if x.get('state')!='ok': print(f'  WARNING: {x.get("reason")}')
-          print('Macro data:', len(d['market']), 'CNN:', d['fear_greed'].get('status'))
-          PY
-
-      - name: Commit data only if changed
+          python update.py --mode "$MODE"
+          python update.py --validate
+      - name: Save diagnostics
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: collection-diagnostics
+          path: diagnostics.json
+          if-no-files-found: ignore
+          retention-days: 7
+      - name: Commit validated data
         run: |
           git config user.name 'github-actions[bot]'
           git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
           git add -f data.json
-          if git diff --cached --quiet; then
-            echo 'No data changes to commit'
-          else
-            git commit -m 'chore: update market and RSI daily data'
+          if ! git diff --cached --quiet; then
+            git commit -m 'chore: validated market data V3.3'
             git push origin HEAD:main
           fi
-
-      - name: Build static website artifact
+      - name: Build Pages artifact
         run: |
           mkdir -p public
           cp index.html data.json public/
           touch public/.nojekyll
-          python -m json.tool public/data.json > /dev/null
-
-      - name: Configure GitHub Pages
+      - name: Configure Pages
         uses: actions/configure-pages@v5
-
-      - name: Upload GitHub Pages artifact
+      - name: Upload Pages artifact
         uses: actions/upload-pages-artifact@v3
         with:
           path: public
-
-      - name: Deploy GitHub Pages
+      - name: Deploy Pages
         id: deployment
         uses: actions/deploy-pages@v4
