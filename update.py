@@ -406,16 +406,36 @@ def retain_stale(previous, failure):
     """Old values are visible as stale but excluded from current statistics."""
     return {**previous, 'stale': True, 'error': str(failure)[:250]}
 
+def normalize_memberships(meta, country):
+    row = dict(meta)
+    memberships = []
+    for field in ('index_memberships', 'markets', 'indices', 'index'):
+        values = row.get(field) or []
+        if isinstance(values, str): values = [values]
+        if not isinstance(values, (list, tuple)): continue
+        for value in values:
+            key = re.sub(r'[^A-Z0-9]', '', str(value).upper())
+            canonical = {'SP500': 'S&P 500', 'SANDP500': 'S&P 500',
+                         'NASDAQ100': 'NASDAQ 100', 'NDX': 'NASDAQ 100',
+                         'KOSPI200': 'KOSPI 200', 'KOSDAQ150': 'KOSDAQ 150'}.get(key)
+            if canonical and INDEX_COUNTRY[canonical] == country and canonical not in memberships:
+                memberships.append(canonical)
+    row.update(market=country, country=country, index_memberships=memberships, markets=memberships.copy())
+    return row
+
 def country_universe(data, country):
-    old = {t: dict(meta) for t, meta in data.get('universe', {}).items()
-           if meta.get('market', meta.get('country')) == country}
+    old = {t: normalize_memberships(meta, country) for t, meta in (data.get('universe') or {}).items()
+           if isinstance(meta, dict) and (meta.get('market') or meta.get('country')) == country}
+    cache_complete = bool(old) and all(row['index_memberships'] for row in old.values()) and all(
+        INDEX_EXPECTED[k][0] <= sum(k in row['index_memberships'] for row in old.values()) <= INDEX_EXPECTED[k][1]
+        for k, c in INDEX_COUNTRY.items() if c == country)
     ts = data.setdefault('universe_updated_at', {})
     evidence = data.setdefault('universe_sources', {})
     source_info = {k: v for k, v in evidence.items() if INDEX_COUNTRY.get(k) == country}
     newest = None
     try: newest = datetime.fromisoformat(ts[country].replace('Z', '+00:00'))
     except (KeyError, ValueError, TypeError): pass
-    if old and newest and (NOW - newest).total_seconds() < 6 * 86400:
+    if cache_complete and newest and (NOW - newest).total_seconds() < 6 * 86400:
         is_primary = bool(source_info) and all(not v.get('fallback') for v in source_info.values())
         return old, is_primary, '기존 목록 캐시 사용 (6일 이내)' + (' / 예비 출처 사용' if not is_primary else ''), source_info
     try:
@@ -490,7 +510,7 @@ def collect_rsi(data):
             'state': state, 'date': str(session), 'universe_ok': refreshed,
             'reason': note if not refreshed else (reasons[0] if reasons else ''),
             'universe_source': source_info,
-            'index_counts': {key: len([t for t in selected.values() if key in t['index_memberships']])
+            'index_counts': {key: len([t for t in selected.values() if key in t.get('index_memberships', [])])
                              for key in INDEX_COUNTRY if INDEX_COUNTRY[key] == country},
         }
         statuses[country + ' RSI'] = f'{valid_count}/{len(selected)} 분석 / {state}'
@@ -650,6 +670,8 @@ def self_test():
     assert row['rsi'] == 100 and row['ma200'] and row['volume_ratio'] == 1
     assert normal_ticker('BRK.B') == 'BRK-B'
     assert normal_ticker('005930.KS') == ''  # KR tickers do not pass US normalizer
+    assert normalize_memberships({'markets':['S&P 500','NASDAQ100']}, 'US')['index_memberships'] == ['S&P 500','NASDAQ 100']
+    assert normalize_memberships({}, 'US')['index_memberships'] == []
     print('PASS: Wilder RSI, classifications, statistics, stock row, symbol normalization')
 
 def main():
@@ -663,7 +685,7 @@ def main():
                 'rsi_history','rsi_coverage'):
         data.setdefault(key, {})
     data['status'] = {}
-    data['version'] = '3.0'
+    data['version'] = '3.0.1'
     data['updated_at'] = NOW.isoformat()
     collect_macro(data)
     try: collect_market(data)
