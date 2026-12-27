@@ -11,8 +11,10 @@ on:
           - all
           - price
           - rsi
+          - fast
   schedule:
-    - cron: '17 * * * *'
+    - cron: '2,12,22,32,42,52 * * * *'
+    - cron: '17 7,22 * * *'
 permissions:
   contents: write
   pages: write
@@ -59,17 +61,24 @@ jobs:
           from pathlib import Path
           s=Path('index.html').read_text()
           blocks=re.findall(r'<script>(.*?)</script>',s,re.S)
-          assert len(blocks)==1 and 'V3.3' in s
+          assert len(blocks)==1 and 'V3.4' in s
           Path('/tmp/dashboard-check.js').write_text(blocks[0])
           PY
           node --check /tmp/dashboard-check.js
+      - name: Fast snapshots
+        if: inputs.mode == 'fast' || github.event.schedule == '2,12,22,32,42,52 * * * *'
+        env:
+          PUBLIC_DATA_ALLOWED: ${{ vars.PUBLIC_DATA_ALLOWED }}
+        run: python intraday.py
       - name: Restore previous data if missing
+        if: inputs.mode != 'fast' && github.event.schedule != '2,12,22,32,42,52 * * * *'
         run: |
           if [ ! -s data.json ]; then
             curl --fail --location --retry 2 --max-time 40 'https://skaska3013-art.github.io/global-market-dashboard/data.json' -o data.json
           fi
           python -m json.tool data.json > /dev/null
       - name: Collect and validate data
+        if: inputs.mode != 'fast' && github.event.schedule != '2,12,22,32,42,52 * * * *'
         env:
           MODE: ${{ github.event_name == 'schedule' && 'auto' || inputs.mode || 'all' }}
           ALLOW_CNN: 'true'
@@ -90,14 +99,16 @@ jobs:
           git config user.name 'github-actions[bot]'
           git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
           git add -f data.json
+          if [ -f quotes.json ]; then git add -f quotes.json; fi
           if ! git diff --cached --quiet; then
-            git commit -m 'chore: validated market data V3.3'
+            git commit -m 'chore: validated market data V3.4'
             git push origin HEAD:main
           fi
       - name: Build Pages artifact
         run: |
           mkdir -p public
           cp index.html data.json public/
+          if [ -f quotes.json ]; then cp quotes.json public/; fi
           touch public/.nojekyll
       - name: Configure Pages
         uses: actions/configure-pages@v5
