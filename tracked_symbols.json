@@ -1,0 +1,11 @@
+{
+  "schema_version": 1,
+  "notes": "Public list of symbols collected every eligible market session. Add symbols here through GitHub when an untracked watchlist item needs intraday data. Do not add private user alert settings.",
+  "symbols": [
+    "AAPL", "MSFT", "NVDA", "AMZN", "GOOGL", "META", "TSLA", "AMD", "AVGO", "PLTR", "NFLX", "COIN", "MSTR", "JPM", "BRK-B", "V", "MA", "UNH", "COST", "WMT", "GOOG", "INTC", "MU", "ARM", "SMCI",
+    "005930.KS", "000660.KS", "035420.KS", "035720.KS", "005380.KS", "000270.KS", "051910.KS", "068270.KS", "207940.KS", "373220.KS",
+    "069500.KS", "102110.KS", "122630.KS", "114800.KS", "252710.KS"
+  ],
+  "max_kr_etfs_from_existing_data": 25,
+  "max_total_symbols": 220
+}

@@ -1,0 +1,6 @@
+pandas>=2.2,<3
+requests>=2.31,<3
+yfinance>=0.2.60,<2
+lxml>=5,<7
+exchange-calendars>=4.5,<5
+pykrx>=1.0.48,<2
