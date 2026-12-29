@@ -12,7 +12,7 @@
 .watch-row:last-child{border-bottom:0}.watch-price{font-size:17px;font-weight:700}.watch-state{font-size:11px;color:var(--muted)}
 .alert-list{max-height:320px;overflow-y:auto}.alert-entry{border-bottom:1px solid var(--line);padding:8px 0}
 .price-note{color:var(--muted);font-size:11px}.alert-controls{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px}.alert-controls label{display:grid;gap:4px}
-.badge-alert{color:var(--amber);font-weight:600}.mini-button{min-height:34px;padding:5px 8px}
+.day-change{font-size:16px;margin-top:3px;font-variant-numeric:tabular-nums}.day-change>span:first-child{font-size:12px;color:var(--muted)}.badge-alert{color:var(--amber);font-weight:600}.mini-button{min-height:34px;padding:5px 8px}
 @media (max-width:550px){.watch-row{grid-template-columns:minmax(0,1fr) 72px}.watch-row button{width:72px}}
 </style>
 </head>
@@ -38,12 +38,32 @@ const note=(s,warning=false)=>`<div class="notice ${warning?'warn':''}">${esc(s)
 let Q={}, quoteBusy=false;
 function getQuote(r){const t=typeof r==='string'?r:r?.ticker,q=Q[t];if(!q||!num(q.value)||q.value<=0||!q.price_at)return null;const when=Date.parse(q.price_at);if(!Number.isFinite(when)||when>Date.now()+5*60000)return null;const sourceDate=typeof r==='object'&&r?.date?String(r.date).slice(0,10):'';let quoteDate=q.session_date||new Date(when).toLocaleDateString('en-CA',{timeZone:country(r)==='KR'?'Asia/Seoul':'America/New_York'});if(sourceDate&&quoteDate<sourceDate)return null;return q}
 const displayValue=r=>getQuote(r)?.value??r.value;
-const displayChange=r=>{const q=getQuote(r);return q?(num(q.change_pct)?q.change_pct:null):r.change_pct};
+// Prefer a provider-verified previous close. For major equity indices only,
+// a confirmed daily close is a fallback when its date exactly matches the
+// preceding exchange session date supplied by the quote collector.
+const MAIN_INDEX_NAMES=new Set(['KOSPI','KOSDAQ','NASDAQ Composite','NASDAQ 100','S&P 500','Dow Jones','Russell 2000','Nikkei 225','Hang Seng','EURO STOXX 50']);
+const INDEX_RAW_CLOSE_TICKERS=new Set(['^KS11','^KQ11','^IXIC','^NDX','^GSPC','^DJI','^RUT','^N225','^HSI','^STOXX50E','^VIX']);
+function displayChange(r){
+  const q=getQuote(r);
+  if(!q)return r.change_pct;
+  if(num(q.change_pct))return q.change_pct;
+  if(num(q.previous_close)&&q.previous_close>0)return (q.value/q.previous_close-1)*100;
+  const referenceDate=typeof r?.date==='string'?r.date.slice(0,10):'';
+  const previousSessionDate=typeof q.previous_close_date==='string'?q.previous_close_date.slice(0,10):'';
+  // Never infer a return across a missing trading session, for an ETF or
+  // stock with dividend/split adjustments, or for non-comparable currencies.
+  if(INDEX_RAW_CLOSE_TICKERS.has(r?.ticker)&&r?.source==='Yahoo Finance'&&!r.stale&&
+     num(r.value)&&r.value>0&&previousSessionDate&&referenceDate===previousSessionDate&&
+     typeof q.session_date==='string'&&q.session_date>previousSessionDate){
+    return (q.value/r.value-1)*100;
+  }
+  return null;
+}
 const displayRsi=r=>{const q=getQuote(r);return q&&num(q.rsi_provisional)?q.rsi_provisional:null};
 function qStatus(q){if(!q)return '장중 수집 대상 아님 또는 데이터 없음';const age=(Date.now()-Date.parse(q.price_at))/60000;return q.stale?'업데이트 실패 · 마지막 정상 가격':age>35?'이전 스냅샷 · 지연 또는 휴장':'지연 가능 장중 시세'}
 function quoteLine(t){const q=getQuote(t);if(!q)return '';return `<p><strong>장중 수집 ${fmt(q.value)}</strong> ${pct(q.change_pct)}<br><small>${esc(q.basis||'비교 기준 없음')} · ${esc(new Date(q.price_at).toLocaleString('ko-KR',{timeZone:'Asia/Seoul'}))} KST · ${esc(qStatus(q))}</small>${num(q.rsi_provisional)?`<br><small>잠정 RSI(14) ${fmt(q.rsi_provisional,1)}</small>`:''}</p>`}
 async function refreshQuotes(){if(quoteBusy||document.hidden)return;quoteBusy=true;try{const r=await fetch('quotes.json?fresh='+Date.now(),{cache:'no-store'});if(!r.ok)throw Error('HTTP '+r.status);const d=await r.json();if(!['3.4','3.4.1'].includes(d.version)||!d.quotes||typeof d.quotes!=='object')throw Error('invalid quote schema');Q=obj(d.quotes);$('quoteStamp').textContent=`장중 데이터 갱신 ${d.updated_at?new Date(d.updated_at).toLocaleString('ko-KR',{timeZone:'Asia/Seoul'}):'기준시각 없음'} KST · ${esc(String(d.success_count??'—'))}개 성공`;evaluateAlerts();if(!$('detail').open)render()}catch(e){$('quoteStamp').textContent=`장중 데이터 갱신 실패 · 마지막 정상 데이터 유지 (${e.message})`}finally{quoteBusy=false}}
-function cards(o){return Object.keys(obj(o)).length?`<div class="grid">${Object.entries(o).map(([k,r])=>{const q=getQuote(r),live=!!q;return `<article class="card"><h3>${esc(k)}</h3><div class="metric">${fmt(displayValue(r))}</div>${r.rate?fmt(r.change_bp)+'bp':pct(displayChange(r))}<p><small>${live?`${esc(qStatus(q))} · 장중 기준 ${esc(new Date(q.price_at).toLocaleString('ko-KR',{timeZone:'Asia/Seoul'}))} KST`:`확정 가격 · ${esc(r.date||'미수집')}`}</small></p><p><small>확정 일봉 ${fmt(r.value)} · 5일 ${pct(r.return_5d)} · 20일 ${pct(r.return_20d)} · YTD ${pct(r.ytd)}</small></p><small>${esc(r.source||'')}${r.stale?' · 확정 분석 데이터 과거':''}</small>${chart(r.history)}${r.members?`<details><summary>표본 종목</summary>${arr(r.members).map(m=>`<p>${esc(m.ticker)} ${pct(m.change_pct)}</p>${quoteLine(m.ticker)}`).join('')}</details>`:''}</article>`}).join('')}</div>`:note('수집된 데이터 없음',true)}
+function cards(o){return Object.keys(obj(o)).length?`<div class="grid">${Object.entries(o).map(([k,r])=>{const q=getQuote(r),live=!!q;return `<article class="card"><h3>${esc(k)}</h3><div class="metric">${fmt(displayValue(r))}</div>${r.rate?fmt(r.change_bp)+'bp':MAIN_INDEX_NAMES.has(k)?`<div class="day-change"><span>전일 대비 </span>${pct(displayChange(r))}${live&&!num(displayChange(r))?'<small> · 비교 종가 확인 필요</small>':''}</div>`:pct(displayChange(r))}<p><small>${live?`${esc(qStatus(q))} · 장중 기준 ${esc(new Date(q.price_at).toLocaleString('ko-KR',{timeZone:'Asia/Seoul'}))} KST`:`확정 가격 · ${esc(r.date||'미수집')}`}</small></p><p><small>확정 일봉 ${fmt(r.value)} · 5일 ${pct(r.return_5d)} · 20일 ${pct(r.return_20d)} · YTD ${pct(r.ytd)}</small></p><small>${esc(r.source||'')}${r.stale?' · 확정 분석 데이터 과거':''}</small>${chart(r.history)}${r.members?`<details><summary>표본 종목</summary>${arr(r.members).map(m=>`<p>${esc(m.ticker)} ${pct(m.change_pct)}</p>${quoteLine(m.ticker)}`).join('')}</details>`:''}</article>`}).join('')}</div>`:note('수집된 데이터 없음',true)}
 function market(){const m=obj(D.market),idx=Object.fromEntries(Object.entries(m).filter(([k])=>['KOSPI','KOSDAQ','NASDAQ Composite','NASDAQ 100','S&P 500','Dow Jones','Russell 2000','Nikkei 225','Hang Seng','EURO STOXX 50'].includes(k)));return `<h2>세계 증시</h2>${cards(idx)}<h2>환율·원자재</h2>${cards(Object.fromEntries(Object.entries(m).filter(([k])=>!(k in idx)&&k!=='VIX')))}<h2>금리·경제지표</h2>${cards(D.macro)}${note('FRED 이용 권한 설정에 따라 미수집 가능 · ECOS 미연동')}`}
 function fear(){const f=obj(D.fear_greed);return `<h2>투자심리</h2>${cards(obj(D.market).VIX?{VIX:D.market.VIX}:{})}<div class="card"><h3>CNN 공포탐욕지수</h3><div class="metric">${fmt(f.value,1)} / 100</div><p>${esc(f.rating||'')} ${f.stale?'· 과거 데이터':''}</p><div class="grid">${[['전일','previous_close'],['1주 전','previous_1_week'],['1개월 전','previous_1_month'],['1년 전','previous_1_year']].map(([k,v])=>metric(k,fmt(f[v],1))).join('')}</div>${chart(f.history,true)}<small>${esc(f.date||'미수집')}</small><p><a href="https://www.cnn.com/markets/fear-and-greed">CNN 공식 사이트</a></p></div>`}
 function bitcoin(){const b=obj(D.bitcoin),h=btcPeriod==='1'||btcPeriod==='7'||btcPeriod==='30'?arr(b.hourly).slice(-(Number(btcPeriod)*24+1)):arr(b.daily).slice(-365),need=btcPeriod==='365'?360:Number(btcPeriod)*24+1;return `<h2>비트코인 BTC/USD</h2>${quoteLine('BTC-USD')}${b.stale?note('수집 실패 · 이전 정상 가격',true):''}<div class="grid">${metric('USD','$ '+fmt(displayValue({...b,ticker:'BTC-USD'})),getQuote('BTC-USD')?qStatus(getQuote('BTC-USD')):b.date||'미수집')}${metric('원화 환산','₩ '+fmt(b.krw,0),'국내 거래소 체결가 아님')}${metric('24시간',pct(getQuote('BTC-USD')?getQuote('BTC-USD').change_pct:b.return_24h))}${metric('7일 / 30일',`${pct(b.return_7d)} / ${pct(b.return_30d)}`)}${metric('YTD',pct(b.ytd))}${metric('RSI(14)',fmt(b.rsi),b.rsi_date||'')}${metric('52주 고점 대비',pct(b.high52_gap))}${metric('52주 최고 / 최저',`${fmt(b.high52,0)} / ${fmt(b.low52,0)}`)}</div><div class="card"><h3>가격 추이</h3>${tabs('btc',[['1','1일'],['7','7일'],['30','30일'],['365','1년']],btcPeriod)}${h.length>=need?chart(h):note('선택 기간 데이터 부족',true)}<small>확정 UTC 일봉 종가 $${fmt(b.daily_close)} · 환율 기준 ${esc(b.fx_date||'—')} · ${esc(b.source||'Yahoo Finance')} · 수집 ${esc(b.updated_at||'—')}</small></div>`}
